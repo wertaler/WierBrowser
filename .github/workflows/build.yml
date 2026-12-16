@@ -1,0 +1,93 @@
+name: WierBrowser Windows x64
+
+on:
+  push:
+    branches: [main, master]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      CARGO_TERM_COLOR: always
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+      LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          cache-on-failure: true
+
+      - name: Проверка зависимостей
+        shell: bash
+        run: |
+          tree=$(cargo tree --locked --prefix none -e normal)
+          if grep -iE '^(wry|tauri|webview2|webview2-com|cef|cef-dll-sys) ' <<<"$tree"; then
+            echo "::error::В дереве зависимостей найден запрещённый движок или обёртка"
+            exit 1
+          fi
+
+      - name: Сборка Release
+        run: cargo build --release --locked
+
+      - name: Юнит-тесты
+        run: cargo test --release --locked
+
+      - name: Проверка, что exe запускается
+        shell: pwsh
+        run: |
+          $p = Start-Process target\release\wierbrowser.exe -ArgumentList '--version' -Wait -PassThru -RedirectStandardOutput version.txt
+          Get-Content version.txt
+          if ($p.ExitCode -ne 0) { throw "exe завершился с кодом $($p.ExitCode)" }
+
+      - name: Упаковка вместе с runtime Visual C++
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory dist\WierBrowser | Out-Null
+          Copy-Item target\release\wierbrowser.exe dist\WierBrowser\WierBrowser.exe
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Select-Object -Last 1
+          if (-not $crt) { throw "Не найден runtime Visual C++" }
+          Copy-Item "$($crt.FullName)\*.dll" dist\WierBrowser\
+          $name = "WierBrowser-windows-x64.zip"
+          Compress-Archive -Path dist\WierBrowser -DestinationPath "dist\$name"
+          $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+          "$hash  $name" | Out-File "dist\SHA256SUMS.txt" -Encoding ascii
+          "Размер exe: {0:N1} МБ" -f ((Get-Item target\release\wierbrowser.exe).Length / 1MB)
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: WierBrowser-windows-x64
+          path: |
+            dist/WierBrowser-windows-x64.zip
+            dist/SHA256SUMS.txt
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: WierBrowser-windows-x64
+          path: dist
+      - name: Публикация в GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
+        run: gh release create "$TAG" dist/* --repo "$REPO" --title "WierBrowser $TAG" --generate-notes
