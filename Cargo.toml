@@ -1,0 +1,46 @@
+[package]
+name = "wierbrowser"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MPL-2.0"
+description = "Lightweight privacy-first browser on Servo"
+publish = false
+
+[dependencies]
+# Движок. Версия закреплена точно; обновлять только после повторной проверки API.
+# Выключены: devtools, multiprocess, webgpu, webxr, bluetooth, media-gstreamer (Этап 3).
+servo = { version = "=0.9.0", default-features = false, features = [
+    "aws-lc-rs",
+    "baked-in-resources",
+    "bundled_freetype",
+    "clipboard",
+    "harfrust",
+    "js_jit",
+    "subtlecrypto",
+    "webgl",
+] }
+# Окно и события; та же ветка, что использует пример встраивания Servo.
+winit = "=0.30.13"
+# Интерфейс. 0.38 использует glow 0.17, как и Servo, поэтому GL-контекст общий.
+egui = { version = "=0.38.1", features = ["default_fonts"] }
+egui_glow = { version = "=0.38.1", features = ["winit"] }
+egui-winit = { version = "=0.38.1", default-features = false, features = ["clipboard"] }
+# TLS-провайдер, который Servo требует установить до запуска.
+rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
+url = "2"
+# Файлы сессии и настроек (JSON). Обе библиотеки уже есть в дереве зависимостей Servo.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+euclid = "0.22"
+
+[profile.dev]
+debug = 0
+incremental = false
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 16
+panic = "unwind"
+strip = true
