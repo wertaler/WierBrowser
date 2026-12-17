@@ -18,6 +18,8 @@ jobs:
       CARGO_TERM_COLOR: always
       AWS_LC_SYS_PREBUILT_NASM: "1"
       LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
+      # GStreamer MSVC: путь знает build-script крейтов gstreamer-rs.
+      GSTREAMER_1_0_ROOT_MSVC_X86_64: 'C:\gstreamer\1.0\msvc_x86_64\'
     steps:
       - uses: actions/checkout@v4
 
@@ -29,19 +31,38 @@ jobs:
         with:
           cache-on-failure: true
 
+      - name: Запрет Python в проекте
+        shell: bash
+        run: |
+          # Промпт запрещает Python в собственном коде. Никаких .py-файлов быть не должно.
+          if find . -name '*.py' -not -path './target/*' | grep -q .; then
+            echo "::error::В проекте найдены Python-файлы"
+            find . -name '*.py' -not -path './target/*'
+            exit 1
+          fi
+
       - name: Проверка зависимостей
         shell: bash
         run: |
           tree=$(cargo tree --locked --prefix none -e normal)
-          if grep -iE '^(wry|tauri|webview2|webview2-com|cef|cef-dll-sys) ' <<<"$tree"; then
+          if grep -iE '^(wry|tauri|webview2|webview2-com|cef|cef-dll-sys|electron|python)' <<<"$tree"; then
             echo "::error::В дереве зависимостей найден запрещённый движок или обёртка"
             exit 1
           fi
 
+      - name: Установка GStreamer MSVC (сборка и runtime)
+        shell: powershell
+        run: |
+          choco install -y gstreamer gstreamer-devel --no-progress
+          $root = 'C:\gstreamer\1.0\msvc_x86_64'
+          if (-not (Test-Path "$root\bin")) { throw "GStreamer не установлен" }
+          "GStreamer bin добавляется в PATH для сборки и тестов"
+          "$root\bin" >> $env:GITHUB_PATH
+
       - name: Сборка Release
         run: cargo build --release --locked
 
-      - name: Юнит-тесты
+      - name: Юнит- и интеграционные тесты
         run: cargo test --release --locked
 
       - name: Проверка, что exe запускается
@@ -51,7 +72,7 @@ jobs:
           Get-Content version.txt
           if ($p.ExitCode -ne 0) { throw "exe завершился с кодом $($p.ExitCode)" }
 
-      - name: Упаковка вместе с runtime Visual C++
+      - name: Упаковка (portable) вместе с runtime Visual C++ и GStreamer
         shell: pwsh
         run: |
           New-Item -ItemType Directory dist\WierBrowser | Out-Null
@@ -60,11 +81,19 @@ jobs:
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Select-Object -Last 1
           if (-not $crt) { throw "Не найден runtime Visual C++" }
           Copy-Item "$($crt.FullName)\*.dll" dist\WierBrowser\
+          # Runtime GStreamer для фонового аудио/видео: DLL и плагины рядом с EXE.
+          # Приложение само настраивает GST_PLUGIN_SYSTEM_PATH на эту папку.
+          $gs = 'C:\gstreamer\1.0\msvc_x86_64'
+          New-Item -ItemType Directory dist\WierBrowser\gstreamer-runtime\bin -Force | Out-Null
+          New-Item -ItemType Directory dist\WierBrowser\gstreamer-runtime\lib\gstreamer-1.0 -Force | Out-Null
+          Copy-Item "$gs\bin\*.dll" dist\WierBrowser\gstreamer-runtime\bin\
+          Copy-Item "$gs\lib\gstreamer-1.0\*.dll" dist\WierBrowser\gstreamer-runtime\lib\gstreamer-1.0\
           $name = "WierBrowser-windows-x64.zip"
           Compress-Archive -Path dist\WierBrowser -DestinationPath "dist\$name"
           $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File "dist\SHA256SUMS.txt" -Encoding ascii
           "Размер exe: {0:N1} МБ" -f ((Get-Item target\release\wierbrowser.exe).Length / 1MB)
+          "Размер zip: {0:N1} МБ" -f ((Get-Item "dist\$name").Length / 1MB)
 
       - uses: actions/upload-artifact@v4
         with:
