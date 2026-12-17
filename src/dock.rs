@@ -1,8 +1,4 @@
 //! WierDock: панель вкладок у любой из четырёх сторон окна.
-//!
-//! Ориентация меняется автоматически: слева/справа — вертикальные вкладки,
-//! сверху/снизу — горизонтальные. Для каждой стороны сохраняются свои размеры.
-//! Тема Glass работает при любом положении панели.
 
 use egui::{
     Color32, Frame, Id, LayerId, Margin, Order, Panel, Rect, ScrollArea, Sense, Stroke, StrokeKind,
@@ -14,12 +10,6 @@ use crate::storage::{Settings, Side};
 pub struct TabInfo {
     pub title: String,
     pub loading: bool,
-    /// Сайт сообщает о медиасессии (Media Session API).
-    pub media: bool,
-    /// Медиа сейчас воспроизводится (иначе — на паузе).
-    pub playing: bool,
-    /// Вкладка закреплена для фонового воспроизведения.
-    pub pinned_media: bool,
 }
 
 pub enum Action {
@@ -28,19 +18,15 @@ pub enum Action {
     Close(usize),
     SetPinned(bool),
     Dock(Side),
-    /// Кнопка паузы/воспроизведения на вкладке.
-    TogglePlay(usize),
-    /// ПКМ по вкладке: закрепить для фонового воспроизведения.
-    TogglePinMedia(usize),
 }
 
+#[derive(Default)]
 pub struct Dock {
     pub dragging: bool,
 }
 
-/// Вертикальные размеры вкладок заданы константой; горизонтальные
-/// и ширина/высота панелей настраиваются.
-const TAB_MIN_VERTICAL_HEIGHT: f32 = 30.0;
+const TAB_HEIGHT: f32 = 30.0;
+const TAB_WIDTH: f32 = 190.0;
 
 impl Dock {
     pub fn show(
@@ -57,10 +43,10 @@ impl Dock {
             .inner_margin(Margin::same(5));
         let panel = match side {
             Side::Top => Panel::top("tabs-top")
-                .exact_size(settings.top_height)
+                .exact_size(TAB_HEIGHT + 10.0)
                 .resizable(false),
             Side::Bottom => Panel::bottom("tabs-bottom")
-                .exact_size(settings.bottom_height)
+                .exact_size(TAB_HEIGHT + 10.0)
                 .resizable(false),
             Side::Left => Panel::left("tabs-left")
                 .default_size(settings.left_width)
@@ -111,15 +97,7 @@ impl Dock {
                             .show(ui, |ui| {
                                 let width = ui.available_width();
                                 for (i, tab) in tabs.iter().enumerate() {
-                                    tab_widget(
-                                        ui,
-                                        i,
-                                        tab,
-                                        i == active,
-                                        width,
-                                        TAB_MIN_VERTICAL_HEIGHT,
-                                        actions,
-                                    );
+                                    tab_widget(ui, i, tab, i == active, width, actions);
                                 }
                             });
                     });
@@ -134,13 +112,8 @@ impl Dock {
                         }
                         ScrollArea::horizontal().show(ui, |ui| {
                             ui.horizontal(|ui| {
-                                let width = settings.tab_width;
-                                let height = match side {
-                                    Side::Top => settings.top_height,
-                                    _ => settings.bottom_height,
-                                } - 10.0;
                                 for (i, tab) in tabs.iter().enumerate() {
-                                    tab_widget(ui, i, tab, i == active, width, height, actions);
+                                    tab_widget(ui, i, tab, i == active, TAB_WIDTH, actions);
                                 }
                             });
                         });
@@ -158,8 +131,7 @@ impl Dock {
 
     /// Отдельный маркер перетаскивания: виден только у откреплённой панели.
     fn handle(&mut self, ui: &mut Ui) {
-        let (rect, response) =
-            ui.allocate_exact_size(vec2(22.0, TAB_MIN_VERTICAL_HEIGHT), Sense::drag());
+        let (rect, response) = ui.allocate_exact_size(vec2(22.0, TAB_HEIGHT), Sense::drag());
         let color = ui.visuals().selection.stroke.color;
         for x in [-3.0, 3.0] {
             for y in [-6.0, 0.0, 6.0] {
@@ -238,10 +210,7 @@ fn nearest_side(screen: Rect, p: egui::Pos2) -> Side {
 }
 
 fn plus(ui: &mut Ui) -> bool {
-    let (rect, response) = ui.allocate_exact_size(
-        vec2(TAB_MIN_VERTICAL_HEIGHT, TAB_MIN_VERTICAL_HEIGHT),
-        Sense::click(),
-    );
+    let (rect, response) = ui.allocate_exact_size(vec2(TAB_HEIGHT, TAB_HEIGHT), Sense::click());
     if response.hovered() {
         ui.painter()
             .rect_filled(rect, 8.0, ui.visuals().widgets.hovered.weak_bg_fill);
@@ -263,11 +232,9 @@ fn tab_widget(
     tab: &TabInfo,
     active: bool,
     width: f32,
-    height: f32,
     actions: &mut Vec<Action>,
 ) {
-    let id = Id::unique("wier-tab").with(i);
-    let (rect, response) = ui.allocate_exact_size(vec2(width, height), Sense::click());
+    let (rect, response) = ui.allocate_exact_size(vec2(width, TAB_HEIGHT), Sense::click());
     let visuals = ui.visuals();
     let fill = if active {
         visuals.widgets.active.weak_bg_fill
@@ -289,50 +256,8 @@ fn tab_widget(
             visuals.selection.stroke.color,
         );
     }
-    // Индикатор воспроизведения с кнопкой паузы/пуска (раздел 3 ТЗ).
-    if tab.media {
-        let play_rect =
-            Rect::from_center_size(pos2(rect.max.x - 42.0, rect.center().y), vec2(20.0, 20.0));
-        let play_response = ui.interact(play_rect, id.with("play"), Sense::click());
-        let color = visuals.selection.stroke.color;
-        let p = ui.painter();
-        if play_response.hovered() {
-            p.rect_filled(play_rect, 6.0, visuals.widgets.hovered.bg_fill);
-        }
-        let c = play_rect.center();
-        if tab.playing {
-            // Пауза: две полоски.
-            p.line_segment(
-                [c + vec2(-2.5, -4.0), c + vec2(-2.5, 4.0)],
-                Stroke::new(2.0, color),
-            );
-            p.line_segment(
-                [c + vec2(2.5, -4.0), c + vec2(2.5, 4.0)],
-                Stroke::new(2.0, color),
-            );
-        } else {
-            // Треугольник воспроизведения.
-            p.add(egui::Shape::convex_polygon(
-                vec![
-                    c + vec2(-3.0, -4.0),
-                    c + vec2(4.0, 0.0),
-                    c + vec2(-3.0, 4.0),
-                ],
-                color,
-                Stroke::NONE,
-            ));
-        }
-        if play_response.clicked() {
-            actions.push(Action::TogglePlay(i));
-        }
-        play_response.on_hover_text(if tab.playing {
-            "Пауза"
-        } else {
-            "Продолжить"
-        });
-    }
     let close = Rect::from_center_size(pos2(rect.max.x - 15.0, rect.center().y), vec2(22.0, 22.0));
-    let close_response = ui.interact(close, id.with("close"), Sense::click());
+    let close_response = ui.interact(close, response.id.with("close"), Sense::click());
     if close_response.hovered() {
         ui.painter()
             .rect_filled(close, 6.0, ui.visuals().widgets.hovered.bg_fill);
@@ -345,14 +270,7 @@ fn tab_widget(
         .line_segment([c + vec2(-4.0, 4.0), c + vec2(4.0, -4.0)], s);
     let label = Rect::from_min_max(
         rect.min + vec2(14.0, 0.0),
-        pos2(
-            if tab.media {
-                close.min.x - 24.0
-            } else {
-                close.min.x - 2.0
-            },
-            rect.max.y,
-        ),
+        pos2(close.min.x - 2.0, rect.max.y),
     );
     let mut job = egui::text::LayoutJob::simple_singleline(
         tab.title.clone(),
@@ -363,33 +281,10 @@ fn tab_widget(
     let galley = ui.painter().layout_job(job);
     let origin = pos2(label.min.x, label.center().y - galley.size().y / 2.0);
     ui.painter().galley(origin, galley, text);
-    // Контекстное меню вкладки: закрепление как медиавкладки, закрытие.
-    response.context_menu(|ui| {
-        let pinned = tab.pinned_media;
-        if ui
-            .button(if pinned {
-                "Убрать закрепление медиа"
-            } else {
-                "Закрепить как медиавкладку"
-            })
-            .clicked()
-        {
-            actions.push(Action::TogglePinMedia(i));
-            ui.close();
-        }
-        if ui.button("Закрыть вкладку").clicked() {
-            actions.push(Action::Close(i));
-            ui.close();
-        }
-    });
     if close_response.clicked() || response.middle_clicked() {
         actions.push(Action::Close(i));
     } else if response.clicked() {
         actions.push(Action::Select(i));
     }
-    let mut hint = tab.title.clone();
-    if tab.pinned_media {
-        hint.push_str(" (закреплена для фонового воспроизведения)");
-    }
-    response.on_hover_text(&hint);
+    response.on_hover_text(&tab.title);
 }

@@ -20,8 +20,9 @@ pub fn data_dir() -> std::io::Result<PathBuf> {
     })
 }
 
+/// Каталог данных Servo (`Profile\ServoData`). Старый профиль 0.1.0 переносится при первом запуске.
 pub fn profile_dir() -> std::io::Result<PathBuf> {
-    let dir = data_dir()?.join("Profile");
-    std::fs::create_dir_all(&dir)?;
-    Ok(dir)
+    let data = data_dir()?;
+    let stamp = crate::logs::file_stamp();
+    crate::migrate::prepare(&data.join("Profile"), &data.join("Backups"), &stamp)
 }

@@ -1,25 +1,15 @@
 [package]
 name = "wierbrowser"
-version = "0.2.0"
+version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "MPL-2.0"
 description = "Lightweight privacy-first browser on Servo"
 publish = false
 
-[lib]
-name = "wierbrowser"
-path = "src/lib.rs"
-
-[[bin]]
-name = "wierbrowser"
-path = "src/main.rs"
-
 [dependencies]
 # Движок. Версия закреплена точно; обновлять только после повторной проверки API.
-# Выключены: devtools, multiprocess, webgpu, webxr, bluetooth.
-# media-gstreamer включён: фоновое аудио и видео (Этап 3); на Windows нужен
-# runtime GStreamer, который GitHub Actions кладёт рядом с EXE.
+# Выключены: devtools, multiprocess, webgpu, webxr, bluetooth, media-gstreamer (Этап 3).
 servo = { version = "=0.9.0", default-features = false, features = [
     "aws-lc-rs",
     "baked-in-resources",
@@ -27,7 +17,6 @@ servo = { version = "=0.9.0", default-features = false, features = [
     "clipboard",
     "harfrust",
     "js_jit",
-    "media-gstreamer",
     "subtlecrypto",
     "webgl",
 ] }
@@ -36,28 +25,16 @@ winit = "=0.30.13"
 # Интерфейс. 0.38 использует glow 0.17, как и Servo, поэтому GL-контекст общий.
 egui = { version = "=0.38.1", features = ["default_fonts"] }
 egui_glow = { version = "=0.38.1", features = ["winit"] }
-# Прямое обращение к GL для прозрачного фона темы Glass (тот же крейт, что у Servo и egui_glow).
-glow = "0.17"
 egui-winit = { version = "=0.38.1", default-features = false, features = ["clipboard"] }
 # TLS-провайдер, который Servo требует установить до запуска.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
-# WierBlock: движок фильтров Brave (adblock-rust). Совместим с правилами uBlock Origin.
-adblock = "=0.13.7"
-# WierBlock: ручная загрузка списков фильтров. Работает только по явной команде пользователя.
-ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
-# WierWallpaper: декодирование JPG/PNG/WebP обоев. Только для интерфейса.
-# 0.25.10 минимально: servo-pixels 0.9.0 требует image::metadata::LoopCount,
-# который появился именно в 0.25.10 (в 0.25.9 сборка Servo падает с E0432).
-image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-# Часы и дата домашней страницы (локальное время системы).
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 url = "2"
-# Коды ответов для заблокированных WierBlock запросов (крейт уже есть у Servo).
-http = "1"
 # Файлы сессии и настроек (JSON). Обе библиотеки уже есть в дереве зависимостей Servo.
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 euclid = "0.22"
+# Та же библиотека, через которую пишет Servo; нужна обработчику паник.
+log = "0.4"
 
 [profile.dev]
 debug = 0
@@ -69,3 +46,8 @@ lto = "thin"
 codegen-units = 16
 panic = "unwind"
 strip = true
+
+# Servo 0.9.0 с нашими исправлениями; что именно изменено и почему — в vendor/README.md.
+[patch.crates-io]
+servo-script = { path = "vendor/servo-script" }
+servo-net = { path = "vendor/servo-net" }

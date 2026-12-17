@@ -44,6 +44,21 @@ impl History {
         self.current = current;
     }
 
+    /// WebView больше нет (страница упала): вся история переходит под наше управление.
+    pub fn detach(&mut self) {
+        let (entries, index) = self.snapshot(usize::MAX);
+        *self = Self::restore(entries, index);
+    }
+
+    /// Переход на новый адрес в новой WebView.
+    pub fn navigate(&mut self, url: Url) {
+        self.detach();
+        self.past.append(&mut self.live);
+        self.future.clear();
+        self.live = vec![url];
+        self.current = 0;
+    }
+
     pub fn has_past(&self) -> bool {
         !self.past.is_empty()
     }
@@ -125,6 +140,16 @@ mod tests {
         assert!(h.has_future());
         h.update(vec![u(2), u(9)], 1);
         assert!(!h.has_future());
+        assert_eq!(h.snapshot(50), (vec![u(1), u(2), u(9)], 2));
+    }
+
+    #[test]
+    fn crash_then_walk() {
+        let mut h = History::restore(vec![u(1), u(2)], 1);
+        h.update(vec![u(2), u(3)], 1);
+        h.detach();
+        assert_eq!(h.step_back(), Some(u(2)));
+        h.navigate(u(9));
         assert_eq!(h.snapshot(50), (vec![u(1), u(2), u(9)], 2));
     }
 

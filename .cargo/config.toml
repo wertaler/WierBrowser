@@ -1,0 +1,3 @@
+# Servo глубоко рекурсивен; стандартного стека Windows (1 МБ) для главного потока мало.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "link-arg=/STACK:8388608"]
