@@ -46,7 +46,9 @@ adblock = "=0.13.7"
 # WierBlock: ручная загрузка списков фильтров. Работает только по явной команде пользователя.
 ureq = { version = "3", default-features = false, features = ["rustls", "gzip"] }
 # WierWallpaper: декодирование JPG/PNG/WebP обоев. Только для интерфейса.
-image = { version = "=0.25.9", default-features = false, features = ["jpeg", "png", "webp"] }
+# 0.25.10 минимально: servo-pixels 0.9.0 требует image::metadata::LoopCount,
+# который появился именно в 0.25.10 (в 0.25.9 сборка Servo падает с E0432).
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
 # Часы и дата домашней страницы (локальное время системы).
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 url = "2"
