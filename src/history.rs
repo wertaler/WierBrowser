@@ -21,7 +21,12 @@ impl History {
         let index = index.min(entries.len() - 1);
         let future = entries.split_off(index + 1);
         let live = entries.split_off(index);
-        Self { past: entries, live, current: 0, future }
+        Self {
+            past: entries,
+            live,
+            current: 0,
+            future,
+        }
     }
 
     pub fn current(&self) -> Option<&Url> {
@@ -72,14 +77,24 @@ impl History {
 
     /// Полная история для сохранения: не больше `max` записей вокруг текущей.
     pub fn snapshot(&self, max: usize) -> (Vec<Url>, usize) {
-        let all: Vec<&Url> = self.past.iter().chain(&self.live).chain(&self.future).collect();
+        let all: Vec<&Url> = self
+            .past
+            .iter()
+            .chain(&self.live)
+            .chain(&self.future)
+            .collect();
         if all.is_empty() {
             return (Vec::new(), 0);
         }
         let index = (self.past.len() + self.current).min(all.len() - 1);
-        let start = index.saturating_sub(max / 2).min(all.len().saturating_sub(max));
+        let start = index
+            .saturating_sub(max / 2)
+            .min(all.len().saturating_sub(max));
         let end = (start + max).min(all.len());
-        (all[start..end].iter().map(|u| (*u).clone()).collect(), index - start)
+        (
+            all[start..end].iter().map(|u| (*u).clone()).collect(),
+            index - start,
+        )
     }
 }
 

@@ -12,7 +12,10 @@ pub fn resolve(input: &str) -> Option<Url> {
     if lower == "about:blank" {
         return Url::parse(text).ok();
     }
-    if ["http://", "https://", "file://"].iter().any(|p| lower.starts_with(p)) {
+    if ["http://", "https://", "file://"]
+        .iter()
+        .any(|p| lower.starts_with(p))
+    {
         return Url::parse(text).ok();
     }
     if !text.contains(char::is_whitespace) {
@@ -67,7 +70,10 @@ mod tests {
     #[test]
     fn bare_domains_get_https() {
         assert_eq!(r("servo.org"), "https://servo.org/");
-        assert_eq!(r("  github.com/servo/servo "), "https://github.com/servo/servo");
+        assert_eq!(
+            r("  github.com/servo/servo "),
+            "https://github.com/servo/servo"
+        );
         assert_eq!(r("кремль.рф"), "https://xn--e1ajeds9e.xn--p1ai/");
     }
 

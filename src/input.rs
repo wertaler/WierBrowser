@@ -2,7 +2,9 @@
 
 use std::str::FromStr;
 
-use servo::{Code, Cursor, Key, KeyState, KeyboardEvent, Location, Modifiers, MouseButton, NamedKey};
+use servo::{
+    Code, Cursor, Key, KeyState, KeyboardEvent, Location, Modifiers, MouseButton, NamedKey,
+};
 use winit::event::{ElementState, KeyEvent};
 use winit::keyboard::{Key as WKey, KeyLocation, ModifiersState, PhysicalKey};
 use winit::window::CursorIcon;
@@ -12,9 +14,9 @@ pub fn keyboard(event: &KeyEvent, mods: ModifiersState) -> KeyboardEvent {
         WKey::Character(s) => Key::Character(s.to_string()),
         WKey::Named(winit::keyboard::NamedKey::Space) => Key::Character(" ".into()),
         // Имена клавиш в winit и keyboard-types взяты из одной спецификации W3C.
-        WKey::Named(named) => Key::Named(
-            NamedKey::from_str(&format!("{named:?}")).unwrap_or(NamedKey::Unidentified),
-        ),
+        WKey::Named(named) => {
+            Key::Named(NamedKey::from_str(&format!("{named:?}")).unwrap_or(NamedKey::Unidentified))
+        }
         _ => Key::Named(NamedKey::Unidentified),
     };
     let code = match event.physical_key {

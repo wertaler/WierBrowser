@@ -13,7 +13,10 @@ pub fn data_dir() -> std::io::Result<PathBuf> {
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")));
     base.map(|b| b.join("WierBrowser")).ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::NotFound, "не найден каталог пользователя")
+        std::io::Error::new(
+            std::io::ErrorKind::NotFound,
+            "не найден каталог пользователя",
+        )
     })
 }
 
