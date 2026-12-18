@@ -152,6 +152,11 @@ fn process_ws_response(
             jar.push(cookie, resource_url, CookieSource::HTTP);
         }
     }
+    drop(jar);
+    // WierBrowser patch: cookies from the handshake response reach disk before the connection is used.
+    if let Err(error) = crate::cookie_storage::flush_jar(&http_state.cookie_jar) {
+        log::error!("could not save cookies: {error}");
+    }
 
     http_state
         .hsts_list

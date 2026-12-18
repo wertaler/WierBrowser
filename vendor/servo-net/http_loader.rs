@@ -397,10 +397,7 @@ fn set_cookies_from_headers(
     }
     // WierBrowser patch: the response is not handed to the page before the changed jar is on
     // disk, so "site confirmed logout/login" and "jar on disk" cannot disagree after a crash.
-    if !headers.contains_key(header::SET_COOKIE) || !cookie_jar.read().is_dirty() {
-        return;
-    }
-    if let Err(error) = cookie_jar.write().flush() {
+    if let Err(error) = crate::cookie_storage::flush_jar(cookie_jar) {
         log::error!("could not save cookies: {error}");
     }
 }

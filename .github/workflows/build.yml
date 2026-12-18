@@ -45,11 +45,18 @@ jobs:
       # Servo при сборке запускает Python для генерации кода (stylo, servo-script-bindings).
       # Это инструмент сборки на раннере GitHub (Python там уже установлен); в программу,
       # установщик и наш код он не попадает.
+      # Одни и те же значения для тестов, сборки и пакета: иначе build.rs пересоберёт exe с другими.
+      - name: Record build provenance
+        shell: pwsh
+        run: |
+          "WIER_GIT_SHA=${{ github.sha }}" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          "WIER_BUILD_DATE=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+
       - name: Check formatting
-        run: cargo fmt --check
+        run: cargo fmt --check -p wierbrowser
 
       - name: Run Rust tests
-        run: cargo test --release --locked
+        run: cargo test --release --locked --workspace
 
       - name: Build Windows x64 Release
         run: cargo build --release --locked
@@ -61,11 +68,26 @@ jobs:
           Get-Content version.txt
           if ($p.ExitCode -ne 0) { throw "exe завершился с кодом $($p.ExitCode)" }
 
-      # Проверки на настоящем браузере. На Windows-раннере они ещё не запускались, поэтому
-      # пока не блокируют сборку; после первого зелёного прогона флаг будет убран.
-      - name: Run integration smoke tests
-        continue-on-error: true
+      # Стандартный Windows-раннер GitHub не имеет GPU: системный OpenGL там версии 1.1, и Servo
+      # не может создать контекст. Для ТЕСТОВ рядом с exe кладётся программный Mesa (llvmpipe);
+      # в portable-пакет эти DLL не попадают (пакет копирует только WierBrowser.exe).
+      # Это гипотеза о причине прежнего провала; если тесты упадут снова, сообщение теста
+      # покажет stderr и журнал браузера.
+      - name: Install software OpenGL for tests
+        uses: f3d-app/install-mesa-windows-action@v1
+        with:
+          path: ${{ github.workspace }}/target/release
+
+      - name: Run integration tests
         run: cargo test --release --locked --test browser -- --ignored --test-threads=1
+
+      - name: Upload test diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-diagnostics
+          path: ${{ runner.temp }}/wier-it-*
+          if-no-files-found: ignore
 
       - name: Package portable build and SHA-256
         shell: pwsh
@@ -76,10 +98,21 @@ jobs:
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Select-Object -Last 1
           if (-not $crt) { throw "Visual C++ runtime not found" }
           Copy-Item "$($crt.FullName)\*.dll" dist\WierBrowser\
+          $exeHash = (Get-FileHash dist\WierBrowser\WierBrowser.exe -Algorithm SHA256).Hash.ToLower()
+          $version = (& dist\WierBrowser\WierBrowser.exe --version) -join " "
+          @(
+            "$version",
+            "Commit: ${{ github.sha }}",
+            "Servo: 0.9.0",
+            "Architecture: x64",
+            "Build date (UTC): $env:WIER_BUILD_DATE",
+            "WierBrowser.exe SHA-256: $exeHash"
+          ) | Out-File dist\WierBrowser\BUILD-INFO.txt -Encoding utf8
           $name = "WierBrowser-windows-x64.zip"
           Compress-Archive -Path dist\WierBrowser -DestinationPath "dist\$name"
           $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
           "$hash  $name" | Out-File "dist\SHA256SUMS.txt" -Encoding ascii
+          "$exeHash  WierBrowser.exe" | Out-File "dist\SHA256SUMS.txt" -Encoding ascii -Append
           "Размер exe: {0:N1} МБ" -f ((Get-Item target\release\wierbrowser.exe).Length / 1MB)
 
       - name: Upload artifact

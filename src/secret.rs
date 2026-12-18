@@ -28,18 +28,60 @@ pub fn seal(plain: &[u8]) -> io::Result<Vec<u8>> {
     Ok(out)
 }
 
-/// Возвращает расшифрованное содержимое. Файл без заголовка считается старым открытым JSON.
-pub fn open(data: &[u8]) -> io::Result<Vec<u8>> {
+/// Почему файл не удалось открыть. Содержимое файла в сообщениях не попадает никогда.
+#[derive(Debug)]
+pub enum OpenError {
+    /// Файл защищён форматом другой платформы (например, `WIERENC1` на Linux).
+    ForeignPlatform,
+    /// После заголовка нет данных: файл оборван.
+    Truncated,
+    /// Windows отказалась расшифровать блок: он повреждён либо создан другой учётной
+    /// записью или на другом компьютере. DPAPI различает эти случаи ненадёжно (в обоих
+    /// возвращается `ERROR_INVALID_DATA`), поэтому причина одна общая, код ОС сохраняется.
+    Decrypt(io::Error),
+}
+
+impl std::fmt::Display for OpenError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ForeignPlatform => write!(f, "файл защищён на другой платформе"),
+            Self::Truncated => write!(f, "файл оборван после заголовка"),
+            Self::Decrypt(error) => write!(
+                f,
+                "не удалось расшифровать (повреждён или создан другой учётной записью): {error}"
+            ),
+        }
+    }
+}
+
+impl std::error::Error for OpenError {}
+
+pub struct Opened {
+    pub data: Vec<u8>,
+    /// Файл был без заголовка (открытый JSON версии 0.1.0): его нужно перезаписать защищённым.
+    pub legacy_plain: bool,
+}
+
+/// Возвращает содержимое. Файл без заголовка считается старым открытым JSON (`legacy_plain`).
+pub fn open(data: &[u8]) -> Result<Opened, OpenError> {
     if let Some(body) = data.strip_prefix(HEADER) {
-        return platform::unprotect(body);
+        if body.is_empty() {
+            return Err(OpenError::Truncated);
+        }
+        return platform::unprotect(body)
+            .map(|data| Opened {
+                data,
+                legacy_plain: false,
+            })
+            .map_err(OpenError::Decrypt);
     }
     if data.starts_with(OTHER_HEADER) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "файл защищён на другой платформе",
-        ));
+        return Err(OpenError::ForeignPlatform);
     }
-    Ok(data.to_vec())
+    Ok(Opened {
+        data: data.to_vec(),
+        legacy_plain: true,
+    })
 }
 
 #[cfg(windows)]
@@ -161,18 +203,67 @@ mod tests {
     fn roundtrip() {
         let sealed = seal(b"https://x.test/?token=SECRET").unwrap();
         assert!(sealed.starts_with(HEADER));
-        assert_eq!(open(&sealed).unwrap(), b"https://x.test/?token=SECRET");
+        let opened = open(&sealed).unwrap();
+        assert_eq!(opened.data, b"https://x.test/?token=SECRET");
+        assert!(!opened.legacy_plain);
     }
 
     #[test]
-    fn legacy_plain_json_is_readable() {
-        assert_eq!(open(br#"{"tabs":[]}"#).unwrap(), br#"{"tabs":[]}"#);
+    fn legacy_plain_json_is_readable_and_flagged() {
+        let opened = open(br#"{"tabs":[]}"#).unwrap();
+        assert_eq!(opened.data, br#"{"tabs":[]}"#);
+        assert!(opened.legacy_plain);
     }
 
     #[test]
     fn foreign_platform_file_is_rejected() {
         let mut data = OTHER_HEADER.to_vec();
         data.extend(b"xx");
-        assert!(open(&data).is_err());
+        assert!(matches!(open(&data), Err(OpenError::ForeignPlatform)));
+    }
+
+    #[test]
+    fn header_without_body_is_truncated() {
+        assert!(matches!(open(HEADER), Err(OpenError::Truncated)));
+    }
+
+    /// Настоящие вызовы `CryptProtectData`/`CryptUnprotectData`/`LocalFree`.
+    /// Запускаются только на Windows (в CI).
+    #[cfg(windows)]
+    mod dpapi {
+        use super::*;
+
+        #[test]
+        fn real_dpapi_roundtrip_and_ciphertext_hides_plaintext() {
+            let secret = b"https://x.test/?token=SECRET-VALUE-12345";
+            let sealed = seal(secret).unwrap();
+            assert!(sealed.starts_with(b"WIERENC1"));
+            assert!(!sealed.windows(secret.len()).any(|w| w == secret));
+            assert!(!sealed.windows(12).any(|w| w == b"SECRET-VALUE"));
+            assert_eq!(open(&sealed).unwrap().data, secret);
+        }
+
+        #[test]
+        fn real_dpapi_handles_empty_and_large_input() {
+            let sealed = seal(b"").unwrap();
+            assert_eq!(open(&sealed).unwrap().data, b"");
+            let big = vec![0xA5u8; 5 * 1024 * 1024];
+            assert_eq!(open(&seal(&big).unwrap()).unwrap().data, big);
+        }
+
+        #[test]
+        fn real_dpapi_rejects_tampered_blob() {
+            let mut sealed = seal(b"data to protect").unwrap();
+            let last = sealed.len() - 1;
+            sealed[last] ^= 0xFF;
+            assert!(matches!(open(&sealed), Err(OpenError::Decrypt(_))));
+        }
+
+        #[test]
+        fn real_dpapi_rejects_garbage_body() {
+            let mut data = b"WIERENC1".to_vec();
+            data.extend_from_slice(&[7u8; 64]);
+            assert!(matches!(open(&data), Err(OpenError::Decrypt(_))));
+        }
     }
 }

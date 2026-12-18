@@ -754,6 +754,8 @@ impl HTMLLinkElement {
         self.request_generation_id
             .set(self.request_generation_id.get().increment());
         self.pending_loads.set(0);
+        // WierBrowser patch: a failure of the abandoned generation must not mark the new load failed.
+        self.any_failed_load.set(false);
 
         ElementStylesheetLoader::load_with_element(
             cx,

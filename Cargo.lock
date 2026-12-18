@@ -6598,6 +6598,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "servo-devtools-traits"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b83307494ebb824ea1ba6e23063d547e75b4f4eea5dd5656e46f3f80fe492ba4"
+dependencies = [
+ "bytes",
+ "http",
+ "malloc_size_of_derive",
+ "serde",
+ "servo-base",
+ "servo-embedder-traits",
+ "servo-malloc-size-of",
+ "servo-net-traits",
+ "servo-profile-traits",
+ "servo-url",
+ "uuid",
+]
+
+[[package]]
 name = "servo-dom-struct"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7123,6 +7142,7 @@ dependencies = [
  "cookie 0.18.4",
  "crossbeam-channel",
  "data-url",
+ "flate2",
  "fst",
  "futures",
  "futures-core",
@@ -7159,6 +7179,8 @@ dependencies = [
  "serde_json",
  "servo-base",
  "servo-config",
+ "servo-default-resources",
+ "servo-devtools-traits",
  "servo-embedder-traits",
  "servo-fonts",
  "servo-hyper-serde",
@@ -7180,6 +7202,7 @@ dependencies = [
  "tokio-stream",
  "tokio-util",
  "tower",
+ "tracing",
  "tungstenite",
  "url",
  "uuid",
@@ -8868,7 +8891,19 @@ checksum = "9261c4c33832b1ab2d4467efefbcb48b616461db0bc85dbbb398ef8058d71e77"
 dependencies = [
  "log",
  "pin-project-lite",
+ "tracing-attributes",
  "tracing-core",
+]
+
+[[package]]
+name = "tracing-attributes"
+version = "0.1.32"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
 ]
 
 [[package]]
@@ -9692,6 +9727,7 @@ dependencies = [
  "serde",
  "serde_json",
  "servo",
+ "sha2 0.10.9",
  "url",
  "winit",
 ]

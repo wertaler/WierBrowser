@@ -38,8 +38,16 @@ pub struct CookieStorage {
     #[serde(skip)]
     #[ignore_malloc_size_of = "path"]
     persist_path: Option<std::path::PathBuf>,
+    // `generation` grows on every real change; `saved_generation` is the last one known to be on disk.
     #[serde(skip)]
-    dirty: bool,
+    generation: u64,
+    #[serde(skip)]
+    saved_generation: u64,
+    // Serializes file writes and remembers the newest generation written, so an older snapshot
+    // can never overwrite a newer one.
+    #[serde(skip)]
+    #[ignore_malloc_size_of = "sync"]
+    writer: std::sync::Arc<std::sync::Mutex<u64>>,
 }
 
 struct ServoCookieChange {
@@ -61,44 +69,56 @@ impl CookieStorage {
             max_per_host: max_cookies,
             listeners: HashMap::new(),
             persist_path: None,
-            dirty: false,
+            generation: 0,
+            saved_generation: 0,
+            writer: Default::default(),
         }
     }
 
-    /// WierBrowser patch: enable persistence to `path` (written by [`Self::flush`]).
+    /// WierBrowser patch: enable persistence to `path` (written by [`flush_jar`]).
     pub fn set_persist_path(&mut self, path: std::path::PathBuf) {
         self.persist_path = Some(path);
     }
 
+    /// True if the content that matters (not last-access times) changed since the last
+    /// successful write.
     pub fn is_dirty(&self) -> bool {
-        self.dirty
+        self.persist_path.is_some() && self.generation != self.saved_generation
     }
 
-    /// WierBrowser patch: durably write the jar if it changed since the last write.
-    /// Writes a temporary file, fsyncs it, atomically renames it over the old file and
-    /// fsyncs the directory, so a crash leaves either the old or the new complete file.
-    /// `dirty` is cleared only after success, so a failed write is retried.
-    pub fn flush(&mut self) -> std::io::Result<()> {
-        let Some(path) = self.persist_path.clone() else {
-            return Ok(());
-        };
-        if !self.dirty {
-            return Ok(());
+    /// Order-independent hash of everything that is persisted and observable by sites.
+    fn fingerprint(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        self.cookies_map
+            .iter()
+            .flat_map(|(site, cookies)| cookies.iter().map(move |c| (site, c)))
+            .fold(0u64, |sum, (site, c)| {
+                let mut h = DefaultHasher::new();
+                site.hash(&mut h);
+                c.cookie.name().hash(&mut h);
+                c.cookie.value().hash(&mut h);
+                c.cookie.domain().hash(&mut h);
+                c.cookie.path().hash(&mut h);
+                c.cookie.secure().hash(&mut h);
+                c.cookie.http_only().hash(&mut h);
+                format!("{:?}", c.cookie.same_site()).hash(&mut h);
+                c.host_only.hash(&mut h);
+                c.persistent.hash(&mut h);
+                c.expiry_time.hash(&mut h);
+                sum.wrapping_add(h.finish())
+            })
+    }
+
+    /// Called by every mutating method with the fingerprint taken before the mutation:
+    /// the generation advances only if the stored cookies really changed.
+    fn note_change(&mut self, before: u64) {
+        if self.fingerprint() != before {
+            self.generation += 1;
         }
-        use std::io::Write;
-        let data = serde_json::to_vec(&*self).map_err(std::io::Error::other)?;
-        let tmp = path.with_extension("json.tmp");
-        let mut file = std::fs::File::create(&tmp)?;
-        file.write_all(&data)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(&tmp, &path)?;
-        #[cfg(unix)]
-        if let Some(dir) = path.parent() {
-            std::fs::File::open(dir)?.sync_all()?;
-        }
-        self.dirty = false;
-        Ok(())
+    }
+
+    fn mark_saved(&mut self, generation: u64) {
+        self.saved_generation = self.saved_generation.max(generation);
     }
 
     pub fn add_listener(
@@ -156,13 +176,12 @@ impl CookieStorage {
     }
 
     // http://tools.ietf.org/html/rfc6265#section-5.3
-    pub fn remove(
+    fn remove_inner(
         &mut self,
         cookie: &ServoCookie,
         url: &ServoUrl,
         source: CookieSource,
     ) -> Result<Option<ServoCookie>, RemoveCookieError> {
-        self.dirty = true;
         let domain = reg_host(cookie.cookie.domain().as_ref().unwrap_or(&""));
         let cookies = self.cookies_map.entry(domain).or_default();
 
@@ -211,8 +230,7 @@ impl CookieStorage {
         }
     }
 
-    pub fn delete_cookies_for_sites(&mut self, sites: &Vec<String>) {
-        self.dirty = true;
+    fn delete_cookies_for_sites_inner(&mut self, sites: &Vec<String>) {
         // Note: We assume the number of sites is smaller than the number of
         // entries in the cookies map. If this assumption stops holding in
         // practice, this implementation can be revised to use `retain`
@@ -231,8 +249,7 @@ impl CookieStorage {
         }
     }
 
-    pub fn clear_session_cookies(&mut self) {
-        self.dirty = true;
+    fn clear_session_cookies_inner(&mut self) {
         self.cookies_map
             .values_mut()
             .flat_map(|cookies| cookies.iter_mut())
@@ -240,8 +257,7 @@ impl CookieStorage {
             .for_each(|cookie| cookie.set_expiry_time_in_past());
     }
 
-    pub fn clear_storage(&mut self, url: Option<&ServoUrl>) {
-        self.dirty = true;
+    fn clear_storage_inner(&mut self, url: Option<&ServoUrl>) {
         if let Some(url) = url {
             let domain = reg_host(url.host_str().unwrap_or(""));
             if let Some(cookies) = self.cookies_map.get_mut(&domain) {
@@ -254,8 +270,7 @@ impl CookieStorage {
         }
     }
 
-    pub fn delete_cookie_with_name(&mut self, url: &ServoUrl, name: String) {
-        self.dirty = true;
+    fn delete_cookie_with_name_inner(&mut self, url: &ServoUrl, name: String) {
         let domain = reg_host(url.host_str().unwrap_or(""));
         if let Some(cookies) = self.cookies_map.get_mut(&domain) {
             for cookie in cookies.iter_mut() {
@@ -267,14 +282,13 @@ impl CookieStorage {
     }
 
     // http://tools.ietf.org/html/rfc6265#section-5.3
-    pub fn push(&mut self, mut cookie: ServoCookie, url: &ServoUrl, source: CookieSource) {
-        self.dirty = true;
+    fn push_inner(&mut self, mut cookie: ServoCookie, url: &ServoUrl, source: CookieSource) {
         // https://www.ietf.org/id/draft-ietf-httpbis-cookie-alone-01.txt Step 1
         if cookie.cookie.secure().unwrap_or(false) && !url.is_secure_scheme() {
             return;
         }
 
-        let Ok(old_cookie) = self.remove(&cookie, url, source) else {
+        let Ok(old_cookie) = self.remove_inner(&cookie, url, source) else {
             // This new cookie is not allowed to overwrite an existing one.
             return;
         };
@@ -367,12 +381,11 @@ impl CookieStorage {
         }
     }
 
-    pub fn remove_expired_cookies_for_url(&mut self, url: &ServoUrl) {
+    fn remove_expired_cookies_for_url_inner(&mut self, url: &ServoUrl) {
         let domain = reg_host(url.host_str().unwrap_or(""));
         if let Entry::Occupied(mut entry) = self.cookies_map.entry(domain) {
             let cookies = entry.get_mut();
             let expired = evict_expired_cookies(cookies);
-            self.dirty |= !expired.is_empty();
             if cookies.is_empty() {
                 entry.remove_entry();
             }
@@ -385,13 +398,12 @@ impl CookieStorage {
         }
     }
 
-    pub fn remove_all_expired_cookies(&mut self) {
+    fn remove_all_expired_cookies_inner(&mut self) {
         let expired: Vec<_> = self
             .cookies_map
             .values_mut()
             .flat_map(evict_expired_cookies)
             .collect();
-        self.dirty |= !expired.is_empty();
         self.cookies_map.retain(|_, cookies| !cookies.is_empty());
 
         // https://cookiestore.spec.whatwg.org/#ref-for-process-cookie-changes
@@ -560,4 +572,341 @@ fn get_oldest_accessed(
         }
     }
     oldest_accessed
+}
+
+// WierBrowser patch: every public mutating method is wrapped so that the change generation
+// advances exactly when the stored cookies really changed (no change, no write).
+impl CookieStorage {
+    pub fn remove(
+        &mut self,
+        cookie: &ServoCookie,
+        url: &ServoUrl,
+        source: CookieSource,
+    ) -> Result<Option<ServoCookie>, RemoveCookieError> {
+        let before = self.fingerprint();
+        let result = self.remove_inner(cookie, url, source);
+        self.note_change(before);
+        result
+    }
+
+    pub fn delete_cookies_for_sites(&mut self, sites: &Vec<String>) {
+        let before = self.fingerprint();
+        self.delete_cookies_for_sites_inner(sites);
+        self.note_change(before);
+    }
+
+    pub fn clear_session_cookies(&mut self) {
+        let before = self.fingerprint();
+        self.clear_session_cookies_inner();
+        self.note_change(before);
+    }
+
+    pub fn clear_storage(&mut self, url: Option<&ServoUrl>) {
+        let before = self.fingerprint();
+        self.clear_storage_inner(url);
+        self.note_change(before);
+    }
+
+    pub fn delete_cookie_with_name(&mut self, url: &ServoUrl, name: String) {
+        let before = self.fingerprint();
+        self.delete_cookie_with_name_inner(url, name);
+        self.note_change(before);
+    }
+
+    pub fn push(&mut self, cookie: ServoCookie, url: &ServoUrl, source: CookieSource) {
+        let before = self.fingerprint();
+        self.push_inner(cookie, url, source);
+        self.note_change(before);
+    }
+
+    pub fn remove_expired_cookies_for_url(&mut self, url: &ServoUrl) {
+        let before = self.fingerprint();
+        self.remove_expired_cookies_for_url_inner(url);
+        self.note_change(before);
+    }
+
+    pub fn remove_all_expired_cookies(&mut self) {
+        let before = self.fingerprint();
+        self.remove_all_expired_cookies_inner();
+        self.note_change(before);
+    }
+}
+
+/// WierBrowser patch: durably write the jar if it changed since the last successful write.
+///
+/// 1. Under a *read* lock: take a snapshot (serialized bytes + its generation). Nothing else
+///    is done under the jar lock, so no file I/O ever blocks cookie users.
+/// 2. Under the separate writer mutex: if no newer snapshot has been written already, write the
+///    temporary file, fsync it, replace the target atomically and (Unix) fsync the directory.
+/// 3. Only after success, record the generation as saved. A failed write leaves the jar dirty,
+///    so the next call retries; a newer change made meanwhile has a higher generation and is
+///    not marked saved by this call.
+pub fn flush_jar(jar: &parking_lot::RwLock<CookieStorage>) -> std::io::Result<()> {
+    let (generation, path, writer, bytes) = {
+        let jar = jar.read();
+        let Some(path) = jar.persist_path.clone() else {
+            return Ok(());
+        };
+        if !jar.is_dirty() {
+            return Ok(());
+        }
+        let bytes = serde_json::to_vec(&*jar).map_err(std::io::Error::other)?;
+        (jar.generation, path, jar.writer.clone(), bytes)
+    };
+    {
+        let mut newest_written = writer.lock().unwrap_or_else(|e| e.into_inner());
+        if generation > *newest_written {
+            write_file_atomically(&path, &bytes)?;
+            *newest_written = generation;
+        }
+    }
+    jar.write().mark_saved(generation);
+    Ok(())
+}
+
+fn write_file_atomically(path: &std::path::Path, data: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let tmp = path.with_extension("json.tmp");
+    let result = (|| {
+        let mut file = std::fs::File::create(&tmp)?;
+        file.write_all(data)?;
+        file.sync_all()?;
+        drop(file);
+        // Unix: rename replaces the target atomically. Windows: std uses MoveFileExW with
+        // MOVEFILE_REPLACE_EXISTING, which replaces the target but is not guaranteed to be atomic
+        // against a crash during the call; the old file stays until the new one is in place, and
+        // the complete new file already exists as `.json.tmp` (see `recover_pending`).
+        std::fs::rename(&tmp, path)?;
+        #[cfg(unix)]
+        if let Some(dir) = path.parent() {
+            std::fs::File::open(dir)?.sync_all()?;
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Startup recovery: a crash between "temporary file complete" and "rename finished" can leave
+/// a complete `.json.tmp` next to an older (or, on Windows, missing) main file. A temporary file
+/// that parses as a whole jar is newer than the main file by construction and is adopted.
+pub fn recover_pending(path: &std::path::Path) {
+    let tmp = path.with_extension("json.tmp");
+    let Ok(data) = std::fs::read(&tmp) else {
+        return;
+    };
+    if serde_json::from_slice::<CookieStorage>(&data).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    } else {
+        let _ = std::fs::remove_file(&tmp);
+    }
+}
+
+#[cfg(test)]
+mod persistence_tests {
+    use servo_default_resources as _; // registers the resource reader (public suffix list)
+
+    use std::path::PathBuf;
+    use std::sync::Arc;
+
+    use parking_lot::RwLock;
+
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("wier-jar-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn url() -> ServoUrl {
+        ServoUrl::parse("http://example.test/").unwrap()
+    }
+
+    fn set(jar: &RwLock<CookieStorage>, header: &str) {
+        let cookie = ServoCookie::from_cookie_string(header, &url(), CookieSource::HTTP).unwrap();
+        jar.write().push(cookie, &url(), CookieSource::HTTP);
+    }
+
+    fn jar_at(dir: &std::path::Path) -> RwLock<CookieStorage> {
+        let mut jar = CookieStorage::new(150);
+        jar.set_persist_path(dir.join("cookie_jar.json"));
+        RwLock::new(jar)
+    }
+
+    fn on_disk(dir: &std::path::Path) -> CookieStorage {
+        serde_json::from_slice(&std::fs::read(dir.join("cookie_jar.json")).unwrap()).unwrap()
+    }
+
+    fn names(jar: &CookieStorage) -> Vec<String> {
+        let mut v: Vec<String> = jar
+            .cookies_map
+            .values()
+            .flatten()
+            .map(|c| c.cookie.name().to_string())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn add_update_delete_are_saved() {
+        let dir = temp("crud");
+        let jar = jar_at(&dir);
+        set(&jar, "a=1; Max-Age=3600");
+        set(&jar, "b=1; Max-Age=3600");
+        flush_jar(&jar).unwrap();
+        assert_eq!(names(&on_disk(&dir)), ["a", "b"]);
+
+        set(&jar, "a=2; Max-Age=3600");
+        flush_jar(&jar).unwrap();
+        let disk = on_disk(&dir);
+        let a = disk.cookies_map.values().flatten().find(|c| c.cookie.name() == "a").unwrap();
+        assert_eq!(a.cookie.value(), "2");
+
+        // Site deletes cookie `a` (Max-Age=0), as a logout does.
+        set(&jar, "a=; Max-Age=0");
+        flush_jar(&jar).unwrap();
+        assert_eq!(names(&on_disk(&dir)), ["b"]);
+    }
+
+    #[test]
+    fn several_set_cookie_in_one_response() {
+        let dir = temp("several");
+        let jar = jar_at(&dir);
+        for h in ["x=1; Max-Age=60", "y=2", "z=3; Max-Age=60; HttpOnly"] {
+            set(&jar, h);
+        }
+        flush_jar(&jar).unwrap();
+        assert_eq!(names(&on_disk(&dir)), ["x", "y", "z"]);
+    }
+
+    #[test]
+    fn expiry_is_saved_and_values_are_not_altered() {
+        let dir = temp("expiry");
+        let jar = jar_at(&dir);
+        set(&jar, "keep=1; Max-Age=3600");
+        set(&jar, "gone=1; Max-Age=1");
+        flush_jar(&jar).unwrap();
+        let before = on_disk(&dir);
+        let keep = before.cookies_map.values().flatten().find(|c| c.cookie.name() == "keep").unwrap();
+        let expiry = keep.expiry_time.unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(1300));
+        jar.write().remove_all_expired_cookies();
+        assert!(jar.read().is_dirty(), "expiry is a real change");
+        flush_jar(&jar).unwrap();
+        let after = on_disk(&dir);
+        assert_eq!(names(&after), ["keep"]);
+        let keep = after.cookies_map.values().flatten().next().unwrap();
+        assert_eq!(keep.expiry_time.unwrap(), expiry, "Max-Age must not be rewritten");
+    }
+
+    #[test]
+    fn session_and_persistent_are_distinguished() {
+        let dir = temp("session");
+        let jar = jar_at(&dir);
+        set(&jar, "p=1; Max-Age=3600");
+        set(&jar, "s=1");
+        jar.write().clear_session_cookies();
+        // Upstream marks them expired; the sweep (run before every cookie read) removes them.
+        jar.write().remove_all_expired_cookies();
+        flush_jar(&jar).unwrap();
+        assert_eq!(names(&on_disk(&dir)), ["p"], "session cookie dropped, persistent kept");
+    }
+
+    #[test]
+    fn no_real_change_means_no_write() {
+        let dir = temp("nochange");
+        let jar = jar_at(&dir);
+        set(&jar, "a=1");
+        flush_jar(&jar).unwrap();
+        assert!(!jar.read().is_dirty());
+        // Same session cookie again (a repeated Max-Age would move the expiry, which is a real change), deletion of a missing cookie, clearing session cookies when
+        // there are none, expiry sweep with nothing expired.
+        set(&jar, "a=1");
+        set(&jar, "missing=; Max-Age=0");
+        jar.write().delete_cookie_with_name(&url(), "nothing".into());
+        jar.write().remove_all_expired_cookies();
+        jar.write().remove_expired_cookies_for_url(&url());
+        assert!(!jar.read().is_dirty(), "nothing really changed");
+        let modified = std::fs::metadata(dir.join("cookie_jar.json")).unwrap().modified().unwrap();
+        flush_jar(&jar).unwrap();
+        assert_eq!(modified, std::fs::metadata(dir.join("cookie_jar.json")).unwrap().modified().unwrap());
+    }
+
+    #[test]
+    fn failed_write_keeps_dirty_and_is_retried() {
+        let dir = temp("fail");
+        let missing = dir.join("not-yet");
+        let mut storage = CookieStorage::new(150);
+        storage.set_persist_path(missing.join("cookie_jar.json"));
+        let jar = RwLock::new(storage);
+        set(&jar, "a=1; Max-Age=3600");
+        assert!(flush_jar(&jar).is_err(), "directory is unavailable");
+        assert!(jar.read().is_dirty(), "failure must not mark data as saved");
+        assert!(!missing.join("cookie_jar.json.tmp").exists());
+        std::fs::create_dir_all(&missing).unwrap();
+        flush_jar(&jar).unwrap();
+        assert!(!jar.read().is_dirty());
+        assert_eq!(names(&on_disk(&missing)), ["a"]);
+    }
+
+    #[test]
+    fn stale_snapshot_never_overwrites_newer() {
+        let dir = temp("stale");
+        let jar = jar_at(&dir);
+        set(&jar, "new=1; Max-Age=3600");
+        // Pretend a writer already stored a much newer generation.
+        *jar.read().writer.lock().unwrap() = u64::MAX - 1;
+        std::fs::write(dir.join("cookie_jar.json"), b"newer-content").unwrap();
+        flush_jar(&jar).unwrap();
+        assert_eq!(std::fs::read(dir.join("cookie_jar.json")).unwrap(), b"newer-content");
+    }
+
+    #[test]
+    fn concurrent_changes_are_not_lost() {
+        let dir = temp("concurrent");
+        let jar = Arc::new(jar_at(&dir));
+        let mut threads = vec![];
+        for t in 0..8 {
+            let jar = jar.clone();
+            threads.push(std::thread::spawn(move || {
+                for i in 0..15 {
+                    set(&jar, &format!("c{t}_{i}=1; Max-Age=3600"));
+                    flush_jar(&jar).unwrap();
+                }
+            }));
+        }
+        for t in threads {
+            t.join().unwrap();
+        }
+        flush_jar(&jar).unwrap();
+        assert_eq!(names(&on_disk(&dir)).len(), 120);
+        assert!(!jar.read().is_dirty());
+    }
+
+    #[test]
+    fn crash_during_write_leaves_a_usable_profile() {
+        let dir = temp("crash");
+        let path = dir.join("cookie_jar.json");
+        let jar = jar_at(&dir);
+        set(&jar, "old=1; Max-Age=3600");
+        flush_jar(&jar).unwrap();
+
+        // Crash while the temporary file was half written: the old file stays, junk is removed.
+        std::fs::write(path.with_extension("json.tmp"), b"{\"cookies_map\":{\"x").unwrap();
+        recover_pending(&path);
+        assert_eq!(names(&on_disk(&dir)), ["old"]);
+        assert!(!path.with_extension("json.tmp").exists());
+
+        // Crash after the new file was complete but before the rename: it is adopted.
+        set(&jar, "newer=1; Max-Age=3600");
+        let bytes = serde_json::to_vec(&*jar.read()).unwrap();
+        std::fs::write(path.with_extension("json.tmp"), bytes).unwrap();
+        recover_pending(&path);
+        assert_eq!(names(&on_disk(&dir)), ["newer", "old"]);
+    }
 }

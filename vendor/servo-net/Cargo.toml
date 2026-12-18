@@ -44,12 +44,8 @@ tracing = ["dep:tracing"]
 [lib]
 name = "net"
 path = "lib.rs"
-test = false
+test = true
 doctest = false
-
-[[test]]
-name = "main"
-path = "tests/main.rs"
 
 [dependencies.async-compression]
 version = "0.4.12"

@@ -205,6 +205,9 @@ fn create_http_states(
     let hsts_list = config_dir
         .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "hsts_list.json").ok())
         .unwrap_or_default();
+    if let Some(config_dir) = config_dir {
+        crate::cookie_storage::recover_pending(&config_dir.join("cookie_jar.json"));
+    }
     let mut cookie_jar: CookieStorage = config_dir
         .and_then(|config_dir| servo_base::read_json_from_file(config_dir, "cookie_jar.json").ok())
         .unwrap_or_else(|| CookieStorage::new(150));
@@ -398,9 +401,7 @@ impl ResourceChannelManager {
         let keep_running = self.process_msg_inner(msg, http_state, protocols);
         // WierBrowser patch: cookie changes made by scripts, deletions and expiry are saved
         // right after the message that caused them (a cheap check when nothing changed).
-        if http_state.cookie_jar.read().is_dirty() &&
-            let Err(error) = http_state.cookie_jar.write().flush()
-        {
+        if let Err(error) = crate::cookie_storage::flush_jar(&http_state.cookie_jar) {
             log::error!("could not save cookies: {error}");
         }
         keep_running
@@ -670,7 +671,7 @@ impl ResourceChannelManager {
             },
             CoreResourceMsg::Exit(sender) => {
                 if let Some(ref config_dir) = self.config_dir {
-                    if let Err(error) = http_state.cookie_jar.write().flush() {
+                    if let Err(error) = crate::cookie_storage::flush_jar(&http_state.cookie_jar) {
                         log::error!("could not save cookies on exit: {error}");
                     }
                     let hsts = http_state.hsts_list.read();

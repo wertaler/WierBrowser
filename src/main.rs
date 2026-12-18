@@ -550,6 +550,9 @@ impl Browser {
                     let tab = &mut self.tabs[i];
                     tab.crashed = Some(reason);
                     tab.loading = false;
+                    // Освобождаем упавший WebView сразу: у вкладки нет живого движка, а повторное
+                    // открытие создаёт новый. Остальные вкладки не затрагиваются.
+                    tab.webview = None;
                     tab.history.detach();
                 }
                 Event::Closed => self.close_tab(i),
@@ -1089,10 +1092,21 @@ impl ApplicationHandler<Wake> for App {
     }
 }
 
+/// Версия, коммит и дата сборки (то же самое записано в BUILD-INFO.txt пакета).
+fn version_line() -> String {
+    format!(
+        "WierBrowser {} (commit {}, Servo 0.9.0, {}, built {})",
+        env!("CARGO_PKG_VERSION"),
+        env!("WIER_GIT_SHA"),
+        std::env::consts::ARCH,
+        env!("WIER_BUILD_DATE")
+    )
+}
+
 fn main() -> Result<std::process::ExitCode, Box<dyn Error>> {
     let arg = std::env::args().nth(1);
     if arg.as_deref() == Some("--version") {
-        println!("WierBrowser {} (Servo 0.9.0)", env!("CARGO_PKG_VERSION"));
+        println!("{}", version_line());
         return Ok(std::process::ExitCode::SUCCESS);
     }
     if !logs::is_child() {

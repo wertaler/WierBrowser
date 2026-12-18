@@ -8,6 +8,7 @@ description = "Lightweight privacy-first browser on Servo"
 publish = false
 
 [dependencies]
+sha2 = "0.10"
 # Движок. Версия закреплена точно; обновлять только после повторной проверки API.
 # Выключены: devtools, multiprocess, webgpu, webxr, bluetooth, media-gstreamer (Этап 3).
 servo = { version = "=0.9.0", default-features = false, features = [
@@ -51,3 +52,6 @@ strip = true
 [patch.crates-io]
 servo-script = { path = "vendor/servo-script" }
 servo-net = { path = "vendor/servo-net" }
+
+[workspace]
+members = [".", "vendor/servo-net"]

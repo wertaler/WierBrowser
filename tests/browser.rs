@@ -45,22 +45,37 @@ impl Site {
         self.hits.lock().unwrap().len()
     }
 
-    /// Ждёт запрос `path`, пришедший после метки `mark`, и возвращает его.
-    fn wait_for(&self, mark: usize, path: &str, seconds: u64) -> Hit {
+    fn hits_since(&self, mark: usize) -> Vec<String> {
+        self.hits.lock().unwrap()[mark..]
+            .iter()
+            .map(|h| h.path.clone())
+            .collect()
+    }
+
+    /// Ждёт запрос `path`, пришедший после метки `mark`. Если браузер завершился раньше, чем
+    /// пришёл запрос, ожидание прекращается сразу, а в сообщении об ошибке есть код
+    /// завершения, stderr браузера и его журнал.
+    fn wait_for(&self, browser: &mut Browser, mark: usize, path: &str, seconds: u64) -> Hit {
         let end = Instant::now() + Duration::from_secs(seconds);
-        while Instant::now() < end {
+        loop {
             if let Some(hit) = self.hits.lock().unwrap()[mark..]
                 .iter()
                 .find(|h| h.path == path)
             {
                 return hit.clone();
             }
+            let exited = browser.child.try_wait().unwrap();
+            if exited.is_some() || Instant::now() >= end {
+                let why = match exited {
+                    Some(status) => format!("браузер завершился сам: {status}"),
+                    None => format!("прошло {seconds} с, браузер ещё работает"),
+                };
+                let seen = self.hits.lock().unwrap()[mark..].to_vec();
+                let report = browser.report();
+                panic!("сайт не получил запрос {path}: {why}\nзапросы сайта: {seen:?}\n{report}");
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
-        panic!(
-            "сайт не получил запрос {path} за {seconds} с; были: {:?}",
-            &self.hits.lock().unwrap()[mark..]
-        );
     }
 }
 
@@ -105,6 +120,30 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Hit>>) {
              <link id=l rel=stylesheet href=/a.css><p>hello"
                 .into(),
         ),
+        // Несколько смен href подряд, пока грузятся параллельные @import (один из них ломаный).
+        // Итог: действует только последний файл, и страница сообщает об этом.
+        "/swap2" => (
+            "text/html",
+            "",
+            "<!DOCTYPE html><title>swap2</title><script>\
+             var l=function(){return document.getElementById('l')};\
+             setTimeout(function(){l().href='/c.css'},1000);\
+             setTimeout(function(){l().href='/a.css'},1600);\
+             setTimeout(function(){l().href='/b.css'},2200);\
+             setTimeout(function(){var c=getComputedStyle(document.getElementById('p')).color;\
+               fetch(c==='rgb(255, 0, 0)'?'/style-red':'/style-wrong');fetch('/alive')},9000);</script>\
+             <link id=l rel=stylesheet href=/a.css><p id=p>hello"
+                .into(),
+        ),
+        "/c.css" => (
+            "text/css",
+            "",
+            "@import url(/slow.css);@import url(/slow2.css);@import url(/missing.css);p{color:green}".into(),
+        ),
+        "/slow2.css" => {
+            std::thread::sleep(Duration::from_secs(3));
+            ("text/css", "", "p{color:blue}".into())
+        }
         "/a.css" => ("text/css", "", "@import url(/slow.css);".into()),
         "/slow.css" => {
             std::thread::sleep(Duration::from_secs(4));
@@ -122,6 +161,7 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Hit>>) {
 
 struct Browser {
     child: Child,
+    data: PathBuf,
 }
 
 impl Browser {
@@ -131,16 +171,39 @@ impl Browser {
             .arg(url)
             .env("WIER_DATA_DIR", data)
             .env("WIER_CHILD", "1")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .env("RUST_BACKTRACE", "1")
+            .stdout(Stdio::from(
+                std::fs::File::create(data.join("browser-stdout.txt")).unwrap(),
+            ))
+            .stderr(Stdio::from(
+                std::fs::File::create(data.join("browser-stderr.txt")).unwrap(),
+            ))
             .spawn()
             .expect("браузер не запустился");
-        Browser { child }
+        Browser {
+            child,
+            data: data.to_path_buf(),
+        }
     }
 
     fn crash(mut self) {
         self.child.kill().unwrap();
         self.child.wait().unwrap();
+    }
+
+    /// stdout, stderr и журнал браузера для сообщения об ошибке теста.
+    fn report(&mut self) -> String {
+        let tail = |p: PathBuf| {
+            let text = std::fs::read_to_string(&p).unwrap_or_else(|e| format!("(нет файла: {e})"));
+            let lines: Vec<&str> = text.lines().collect();
+            lines[lines.len().saturating_sub(60)..].join("\n")
+        };
+        format!(
+            "---- stdout браузера:\n{}\n---- stderr браузера:\n{}\n---- Logs/wierbrowser.log:\n{}",
+            tail(self.data.join("browser-stdout.txt")),
+            tail(self.data.join("browser-stderr.txt")),
+            tail(self.data.join("Logs").join("wierbrowser.log")),
+        )
     }
 
     fn alive(&mut self) -> bool {
@@ -166,9 +229,9 @@ fn data_dir(name: &str) -> PathBuf {
 /// и немедленно «роняет» браузер. Возвращает cookie, которые браузер отправил при запросе.
 fn visit_and_crash(site: &Site, data: &Path, path: &str) -> String {
     let mark = site.mark();
-    let browser = Browser::start(data, &site.url(path));
-    let first = site.wait_for(mark, path, 90);
-    site.wait_for(mark, "/done", 30);
+    let mut browser = Browser::start(data, &site.url(path));
+    let first = site.wait_for(&mut browser, mark, path, 90);
+    site.wait_for(&mut browser, mark, "/done", 30);
     browser.crash();
     first.cookie
 }
@@ -228,7 +291,7 @@ fn css_import_race_does_not_kill_the_page() {
     let mark = site.mark();
     let mut browser = Browser::start(&data, &site.url("/swap"));
     // До исправления скрипт страницы умирал, и /alive не приходил никогда.
-    site.wait_for(mark, "/alive", 90);
+    site.wait_for(&mut browser, mark, "/alive", 90);
     assert!(browser.alive());
 }
 
@@ -271,8 +334,8 @@ fn old_profile_is_migrated_without_plaintext_passwords() {
 fn session_file_is_protected() {
     let (site, data) = (Site::start(), data_dir("session"));
     let mark = site.mark();
-    let browser = Browser::start(&data, &site.url("/echo?token=SECRET123"));
-    site.wait_for(mark, "/done", 90);
+    let mut browser = Browser::start(&data, &site.url("/echo?token=SECRET123"));
+    site.wait_for(&mut browser, mark, "/done", 90);
     let file = data.join("Session/session.json");
     let end = Instant::now() + Duration::from_secs(20);
     while !file.exists() && Instant::now() < end {
@@ -304,4 +367,22 @@ fn tree_contains(dir: &Path, needle: &[u8]) -> bool {
             std::fs::read(&p).is_ok_and(|b| b.windows(needle.len()).any(|w| w == needle))
         }
     })
+}
+
+#[test]
+#[ignore = "нужен графический сеанс"]
+fn css_several_href_changes_with_parallel_imports() {
+    let (site, data) = (Site::start(), data_dir("css2"));
+    let mark = site.mark();
+    let mut browser = Browser::start(&data, &site.url("/swap2"));
+    site.wait_for(&mut browser, mark, "/alive", 90);
+    assert!(browser.alive());
+    // Страница не умерла, и применился именно последний href, а не запоздавший @import.
+    assert!(
+        site.hits_since(mark)
+            .iter()
+            .any(|path| path == "/style-red"),
+        "после смен href должен действовать последний файл; обращения: {:?}",
+        site.hits_since(mark)
+    );
 }

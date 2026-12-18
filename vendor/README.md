@@ -20,3 +20,11 @@
 - `Cargo.toml`: добавлена зависимость `serde_json`.
 
 Предложить эти изменения в upstream Servo имеет смысл после стабилизации.
+
+## Cookie persistence (servo-net, stage 2 of the audit)
+- `CookieStorage` keeps `generation`/`saved_generation`; a fingerprint of persisted fields before/after each mutator decides whether data really changed (no write otherwise).
+- `flush_jar` snapshots under a read lock, writes outside it under a separate writer mutex, skips stale snapshots, and marks saved only on success (failed writes stay dirty and are retried).
+- `write_file_atomically`: tmp file, full write, `sync_all`, rename (+ directory fsync on Unix). `recover_pending` adopts a complete leftover `.tmp` or removes a partial one at startup.
+- Flush sites: `http_loader::set_cookies_from_headers`, `websocket_loader` handshake Set-Cookie, every resource-thread message, and Exit.
+- Not covered by a test: an end-to-end WebSocket handshake Set-Cookie (code path is wired; verified only by reading).
+- `lib` test target is enabled (`test = true`) so the 11 servo-net unit tests run; CI uses `cargo test --workspace` and `cargo fmt --check -p wierbrowser`.
