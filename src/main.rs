@@ -3,6 +3,7 @@
 
 mod address;
 mod dock;
+mod glprobe;
 mod history;
 mod input;
 mod logs;
@@ -1105,6 +1106,9 @@ fn version_line() -> String {
 
 fn main() -> Result<std::process::ExitCode, Box<dyn Error>> {
     let arg = std::env::args().nth(1);
+    if arg.as_deref() == Some("--gl-probe") {
+        return Ok(glprobe::run());
+    }
     if arg.as_deref() == Some("--version") {
         println!("{}", version_line());
         return Ok(std::process::ExitCode::SUCCESS);

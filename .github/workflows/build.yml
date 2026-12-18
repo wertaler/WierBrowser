@@ -55,7 +55,7 @@ jobs:
       - name: Check formatting
         run: cargo fmt --check -p wierbrowser
 
-      - name: Run Rust tests
+      - name: Run Rust unit tests (real DPAPI, storage, migration, cookies; no window or OpenGL)
         run: cargo test --release --locked --workspace
 
       - name: Build Windows x64 Release
@@ -68,25 +68,54 @@ jobs:
           Get-Content version.txt
           if ($p.ExitCode -ne 0) { throw "exe завершился с кодом $($p.ExitCode)" }
 
-      # Стандартный Windows-раннер GitHub не имеет GPU: системный OpenGL там версии 1.1, и Servo
-      # не может создать контекст. Для ТЕСТОВ рядом с exe кладётся программный Mesa (llvmpipe);
-      # в portable-пакет эти DLL не попадают (пакет копирует только WierBrowser.exe).
-      # Это гипотеза о причине прежнего провала; если тесты упадут снова, сообщение теста
-      # покажет stderr и журнал браузера.
-      - name: Install software OpenGL for tests
+      # Справочная диагностика графики. Это НЕ тест и не защита качества: здесь только фиксируется,
+      # что делают системный OpenGL (WGL) и Mesa на этом раннере. Результаты идут в сводку и
+      # артефакт gl-diagnostics. Работоспособность графики для тестов проверяет job integration.
+      - name: GL diagnostics, step 1 (toolchain, GPU, system OpenGL, WGL probe)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory diag | Out-Null
+          $out = "diag\report-wgl.txt"
+          $lines = @()
+          $lines += "== rustc -vV =="; $lines += (rustc -vV)
+          $lines += "== video controllers =="
+          $lines += (Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion, AdapterCompatibility, Status | Out-String)
+          $lines += "== opengl32.dll in System32 =="
+          $lines += (Get-Item "$env:WINDIR\System32\opengl32.dll" | Select-Object FullName, @{n='Version';e={$_.VersionInfo.FileVersion}} | Out-String)
+          $lines += "== PATH =="; $lines += ($env:PATH -split ';')
+          $lines += "== wierbrowser --gl-probe (WGL, системный OpenGL) =="
+          $lines += (& target\release\wierbrowser.exe --gl-probe 2>&1 | Out-String)
+          $lines += "exit code: $LASTEXITCODE"
+          $lines | Out-File $out -Encoding utf8
+          Get-Content $out
+          "### GL diagnostics: WGL, системный OpenGL`n``````n$((Get-Content $out -Raw))`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          exit 0
+
+      - name: GL diagnostics, step 2 (WGL probe with Mesa llvmpipe in the exe folder)
         uses: f3d-app/install-mesa-windows-action@v1
         with:
-          path: ${{ github.workspace }}/target/release
+          path: ${{ github.workspace }}/diag/mesa
 
-      - name: Run integration tests
-        run: cargo test --release --locked --test browser -- --ignored --test-threads=1
+      - name: GL diagnostics, step 3 (run Mesa probe)
+        shell: pwsh
+        run: |
+          Copy-Item target\release\wierbrowser.exe diag\mesa\
+          $out = "diag\report-mesa.txt"
+          $lines = @("== diag\mesa содержимое ==") + (Get-ChildItem diag\mesa | ForEach-Object Name)
+          $lines += "== wierbrowser --gl-probe (WGL + Mesa рядом с exe) =="
+          $lines += (& diag\mesa\wierbrowser.exe --gl-probe 2>&1 | Out-String)
+          $lines += "exit code: $LASTEXITCODE"
+          $lines | Out-File $out -Encoding utf8
+          Get-Content $out
+          "### GL diagnostics: WGL + Mesa`n``````n$((Get-Content $out -Raw))`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          exit 0
 
-      - name: Upload test diagnostics
-        if: failure()
+      - name: Upload GL diagnostics
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-diagnostics
-          path: ${{ runner.temp }}/wier-it-*
+          name: gl-diagnostics
+          path: diag/report-*.txt
           if-no-files-found: ignore
 
       - name: Package portable build and SHA-256
@@ -124,9 +153,90 @@ jobs:
             dist/SHA256SUMS.txt
           if-no-files-found: error
 
+
+  # Интеграционные тесты запускают настоящий WierBrowser с настоящим Servo. На раннере GitHub нет
+  # GPU, а WGL-бэкенд surfman требует аппаратного Direct3D 11 и WGL_NV_DX_interop2, поэтому тесты
+  # идут на бэкенде ANGLE (EGL поверх Direct3D 11, программный адаптер Basic Render Driver).
+  # Отличается только графический бэкенд; остальной код браузера тот же. Выпускаемый exe
+  # собирается с WGL (job build). Результат этого job обязателен для релиза.
+  integration:
+    runs-on: windows-2022
+    timeout-minutes: 240
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_DIR: target-angle
+      AWS_LC_SYS_PREBUILT_NASM: "1"
+      LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: "1.97.0"
+
+      - name: Restore Cargo cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target-angle"
+          cache-on-failure: true
+
+      - name: Check target triple is MSVC
+        shell: pwsh
+        run: |
+          $v = rustc -vV
+          $v
+          if (-not ($v -match 'host: x86_64-pc-windows-msvc')) { throw "Нужен x86_64-pc-windows-msvc" }
+
+      - name: Record build provenance
+        shell: pwsh
+        run: |
+          "WIER_GIT_SHA=${{ github.sha }}" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          "WIER_BUILD_DATE=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+
+      - name: Build test binaries (ANGLE backend)
+        run: cargo test --release --locked --features angle --test browser --no-run
+
+      - name: Place ANGLE DLLs next to the executable
+        shell: pwsh
+        run: |
+          $dir = "target-angle\release"
+          foreach ($name in "libEGL.dll", "libGLESv2.dll") {
+            $f = Get-ChildItem "$dir\build\mozangle-*\out\$name" -ErrorAction SilentlyContinue | Select-Object -First 1
+            if (-not $f) { throw "$name не найден в каталоге сборки mozangle" }
+            Copy-Item $f.FullName $dir
+            "$name <- $($f.FullName)"
+          }
+
+      # Отдельная проверка до тестов: окно winit + настоящий OpenGL ES контекст Servo.
+      # Успешная установка библиотек ничего не доказывает; считается только этот результат.
+      - name: Probe real OpenGL context
+        shell: pwsh
+        run: |
+          $out = & target-angle\release\wierbrowser.exe --gl-probe 2>&1 | Out-String
+          $code = $LASTEXITCODE
+          $out
+          "### OpenGL probe (ANGLE), exit code $code`n``````n$out`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          $out | Out-File probe-angle.txt -Encoding utf8
+          if ($code -ne 0) { throw "OpenGL-контекст не создан (код $code)" }
+
+      - name: Run integration tests
+        run: cargo test --release --locked --features angle --test browser -- --ignored --test-threads=1
+
+      - name: Upload test diagnostics
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: integration-diagnostics
+          path: |
+            probe-angle.txt
+            ${{ runner.temp }}/wier-it-*
+          if-no-files-found: ignore
+
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: build
+    needs: [build, integration]
     runs-on: ubuntu-latest
     permissions:
       contents: write

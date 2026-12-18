@@ -37,6 +37,12 @@ euclid = "0.22"
 # Та же библиотека, через которую пишет Servo; нужна обработчику паник.
 log = "0.4"
 
+[features]
+# Графический бэкенд ANGLE (EGL поверх Direct3D 11) вместо WGL. Нужен там, где нет аппаратного
+# OpenGL с WGL_NV_DX_interop2 (например, GitHub-раннер без GPU): ANGLE работает на программном
+# адаптере Direct3D "Microsoft Basic Render Driver". Рядом с exe нужны libEGL.dll и libGLESv2.dll.
+angle = ["servo/no-wgl"]
+
 [profile.dev]
 debug = 0
 incremental = false
