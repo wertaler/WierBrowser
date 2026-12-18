@@ -20,7 +20,7 @@
 | Интеграционные тесты (`tests/browser.rs`) | да | да | 7/7 (WGL/Mesa llvmpipe, xvfb) | нет: на Windows CI 7/7 падали (код 1, `RequiredExtensionUnavailable`) | в CI теперь идут на бэкенде ANGLE (feature `angle`); выпускаемый exe использует WGL; результат ANGLE-прогона на Windows ещё не получен |
 | `--gl-probe` (диагностика OpenGL-контекста) | да | да | да | нет | запускается в CI перед тестами |
 | BUILD-INFO.txt, `--version` с SHA, SHA-256 exe и ZIP | да | да (Linux, `--version`) | `--version` | нет | упаковка работает только в CI |
-| Portable ZIP | да | — | — | сборка у пользователя | |
+| Portable ZIP | да | собирается в CI только после Release и integration | — | нет: запуск WGL-exe на Windows 10/11 с GPU не проверен | в ZIP: exe (ресурсы Servo вшиты), VC++ runtime, BUILD-INFO.txt, SHA256SUMS |
 | WierUI, темы, Glass | нет | | | | следующий этап |
 | WierPrivacy, WierSecurity, WierBlock, приватный режим | нет | | | | |
 | Выгрузка вкладок, WierTabManager, GStreamer, расширения, установщик | нет | | | | |
