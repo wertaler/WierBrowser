@@ -58,6 +58,7 @@ strip = true
 [patch.crates-io]
 servo-script = { path = "vendor/servo-script" }
 servo-net = { path = "vendor/servo-net" }
+surfman = { path = "vendor/surfman" }
 
 [workspace]
 members = [".", "vendor/servo-net"]

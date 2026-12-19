@@ -18,6 +18,7 @@
 | Защита session.json и session.backup.json (DPAPI) | да | **нет** (Windows-код на Linux не собирается) | формат, виды ошибок, legacy-перезапись | нет | реальные вызовы DPAPI проверяют тесты `secret::tests::dpapi` — они запустятся только в Windows CI |
 | Перенос профиля: SHA-256, ошибки обхода, доделка удаления | да | да | 9 юнит-тестов | нет | тест «доступ запрещён» невозможен под root; заменён битой ссылкой |
 | Интеграционные тесты (`tests/browser.rs`) | да | да | 7/7 (WGL/Mesa llvmpipe, xvfb) | нет: на Windows CI 7/7 падали (код 1, `RequiredExtensionUnavailable`) | в CI теперь идут на бэкенде ANGLE (feature `angle`); выпускаемый exe использует WGL; результат ANGLE-прогона на Windows ещё не получен |
+| WebGL: исправление WGL/DX-interop в surfman (`vendor/surfman`) | да | Linux: да; Windows: ждёт CI | WebGL-тест 1/1 (Mesa, не WGL) | ANGLE: тест идёт в CI integration; **WGL: нет** | исправление основано на чтении исходников и спецификации; падение на NVIDIA GTX 960 (WGL) не воспроизводилось и не перепроверено |
 | `--gl-probe` (диагностика OpenGL-контекста) | да | да | да | нет | запускается в CI перед тестами |
 | BUILD-INFO.txt, `--version` с SHA, SHA-256 exe и ZIP | да | да (Linux, `--version`) | `--version` | нет | упаковка работает только в CI |
 | Portable ZIP | да | собирается в CI только после Release и integration | — | нет: запуск WGL-exe на Windows 10/11 с GPU не проверен | в ZIP: exe (ресурсы Servo вшиты), VC++ runtime, BUILD-INFO.txt, SHA256SUMS |

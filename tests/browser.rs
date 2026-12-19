@@ -120,6 +120,38 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Hit>>) {
              <link id=l rel=stylesheet href=/a.css><p>hello"
                 .into(),
         ),
+        // Настоящий WebGL: контексты 1 и 2, шейдеры, текстуры, resize, пересоздание и кадры
+        // для WebRender. Каждый шаг сообщает о результате отдельным обращением /gl-ok-* или /gl-fail-*.
+        "/webgl" => (
+            "text/html",
+            "",
+            r#"<!DOCTYPE html><title>webgl</title><body style="margin:0"><canvas id=c width=64 height=64 style="width:300px;height:300px"></canvas><script>
+function hit(p){fetch(p)}
+function step(name,f){try{hit(f()?'/gl-ok-'+name:'/gl-fail-'+name)}catch(e){hit('/gl-fail-'+name+'-exception-'+encodeURIComponent(String(e.message||e)))}}
+function prog(gl,vs,fs,v2){
+  var p=gl.createProgram();
+  [[gl.VERTEX_SHADER,vs],[gl.FRAGMENT_SHADER,fs]].forEach(function(s){var h=gl.createShader(s[0]);gl.shaderSource(h,s[1]);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw new Error(gl.getShaderInfoLog(h));gl.attachShader(p,h)});
+  gl.linkProgram(p);if(!gl.getProgramParameter(p,gl.LINK_STATUS))throw new Error('link');return p}
+function quad(gl,p){var b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);var l=gl.getAttribLocation(p,'a');gl.enableVertexAttribArray(l);gl.vertexAttribPointer(l,2,gl.FLOAT,false,0,0)}
+function px(gl,x,y){var o=new Uint8Array(4);gl.readPixels(x,y,1,1,gl.RGBA,gl.UNSIGNED_BYTE,o);return o}
+var VS='attribute vec2 a;varying vec2 t;void main(){t=a*0.5+0.5;gl_Position=vec4(a,0.,1.);}';
+var c=document.getElementById('c'),gl=c.getContext('webgl');
+step('context1',function(){return !!gl});
+step('clear',function(){gl.clearColor(1,0,0,1);gl.clear(gl.COLOR_BUFFER_BIT);var o=px(gl,1,1);return o[0]==255&&o[1]==0&&o[2]==0});
+step('draw',function(){var p=prog(gl,VS,'precision mediump float;varying vec2 t;void main(){gl_FragColor=vec4(0.,1.,0.,1.);}');gl.useProgram(p);quad(gl,p);gl.drawArrays(gl.TRIANGLE_STRIP,0,4);var o=px(gl,32,32);return o[1]==255&&o[0]==0});
+step('texture',function(){var p=prog(gl,VS,'precision mediump float;varying vec2 t;uniform sampler2D s;void main(){gl_FragColor=texture2D(s,t);}');gl.useProgram(p);quad(gl,p);
+  var tex=gl.createTexture();gl.bindTexture(gl.TEXTURE_2D,tex);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+  gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,1,1,0,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([0,0,255,255]));gl.drawArrays(gl.TRIANGLE_STRIP,0,4);var a=px(gl,10,10);
+  gl.texSubImage2D(gl.TEXTURE_2D,0,0,0,1,1,gl.RGBA,gl.UNSIGNED_BYTE,new Uint8Array([255,255,0,255]));gl.drawArrays(gl.TRIANGLE_STRIP,0,4);var b=px(gl,10,10);
+  return a[2]==255&&a[0]==0&&b[0]==255&&b[1]==255});
+step('resize',function(){c.width=128;c.height=96;gl.viewport(0,0,128,96);gl.clearColor(0,0,1,1);gl.clear(gl.COLOR_BUFFER_BIT);var o=px(gl,100,90);return o[2]==255&&gl.drawingBufferWidth==128});
+step('webgl2',function(){var c2=document.createElement('canvas');c2.width=c2.height=16;var g=c2.getContext('webgl2');if(!g){hit('/gl-skip-webgl2');return true}
+  g.clearColor(0,1,1,1);g.clear(g.COLOR_BUFFER_BIT);var o=px(g,1,1);return o[1]==255&&o[2]==255});
+step('recreate',function(){for(var i=0;i<6;i++){var d=document.createElement('canvas');d.width=d.height=32;var g=d.getContext('webgl');g.clearColor(1,1,1,1);g.clear(g.COLOR_BUFFER_BIT);var x=g.getExtension('WEBGL_lose_context');if(x)x.loseContext()}return true});
+var n=0;(function frame(){gl.clearColor((n%10)/10,0.2,0.4,1);gl.clear(gl.COLOR_BUFFER_BIT);if(++n<40)requestAnimationFrame(frame);else{hit('/gl-frames');setTimeout(function(){hit('/gl-done');hit('/alive')},500)}})();
+</script>"#
+                .into(),
+        ),
         // Несколько смен href подряд, пока грузятся параллельные @import (один из них ломаный).
         // Итог: действует только последний файл, и страница сообщает об этом.
         "/swap2" => (
@@ -384,5 +416,40 @@ fn css_several_href_changes_with_parallel_imports() {
             .any(|path| path == "/style-red"),
         "после смен href должен действовать последний файл; обращения: {:?}",
         site.hits_since(mark)
+    );
+}
+
+/// Настоящий WebGL в настоящем WierBrowser: контексты, шейдеры, текстуры, resize, пересоздание,
+/// кадры. Браузер не должен упасть, и каждый шаг страницы должен сообщить об успехе.
+#[test]
+#[ignore = "нужен графический сеанс"]
+fn webgl_pipeline_works_and_does_not_crash() {
+    let (site, data) = (Site::start(), data_dir("webgl"));
+    let mark = site.mark();
+    let mut browser = Browser::start(&data, &site.url("/webgl"));
+    site.wait_for(&mut browser, mark, "/gl-done", 120);
+    std::thread::sleep(Duration::from_secs(2));
+    assert!(
+        browser.alive(),
+        "браузер упал во время WebGL\n{}",
+        browser.report()
+    );
+    let hits = site.hits_since(mark);
+    let failed: Vec<_> = hits.iter().filter(|p| p.starts_with("/gl-fail-")).collect();
+    assert!(
+        failed.is_empty(),
+        "шаги WebGL не прошли: {failed:?}; все обращения: {hits:?}"
+    );
+    for step in [
+        "context1", "clear", "draw", "texture", "resize", "webgl2", "recreate",
+    ] {
+        assert!(
+            hits.iter().any(|p| *p == format!("/gl-ok-{step}")),
+            "нет успешного шага {step}; обращения: {hits:?}"
+        );
+    }
+    assert!(
+        hits.iter().any(|p| p == "/gl-frames"),
+        "кадры не дошли до конца: {hits:?}"
     );
 }

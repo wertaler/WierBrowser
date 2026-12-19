@@ -28,3 +28,13 @@
 - Flush sites: `http_loader::set_cookies_from_headers`, `websocket_loader` handshake Set-Cookie, every resource-thread message, and Exit.
 - Not covered by a test: an end-to-end WebSocket handshake Set-Cookie (code path is wired; verified only by reading).
 - `lib` test target is enabled (`test = true`) so the 11 servo-net unit tests run; CI uses `cargo test --workspace` and `cargo fmt --check -p wierbrowser`.
+
+## surfman 0.14.0 (WGL backend) — WebGL crash on NVIDIA (audit of 2026-12-20)
+Файл: `vendor/surfman/src/wgl/device.rs` (чистая копия: crates.io `surfman-0.14.0`).
+- `bind_surface_to_context` и `unbind_surface_from_context` вызывали `wglDXLockObjectsNV` / `wglDXUnlockObjectsNV`
+  без текущего GL-контекста, если контекст перед этим не был текущим. По WGL_NV_DX_interop блокировку держит
+  GL-контекст, текущий в вызывающем потоке; у свежего WebGL-потока Servo текущего контекста нет (`create_context`
+  и `create_surface` возвращают потоку «нет контекста»), и NVIDIA ICD разыменовывает нулевой указатель.
+  Патч делает владеющий контекст текущим на время вызова и затем восстанавливает прежний.
+- Статус: найдено чтением исходников и спецификации; **на NVIDIA/WGL не проверено** (нет Windows-машины с WGL).
+  Backend ANGLE этим кодом не затрагивается.

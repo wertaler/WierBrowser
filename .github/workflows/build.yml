@@ -267,14 +267,11 @@ jobs:
             "Проверки CI: Release собран, модульные тесты и интеграционные тесты (бэкенд ANGLE) пройдены.",
             "НЕ проверено автоматически: запуск этого exe (бэкенд WGL) на реальной Windows 10/11 с GPU."
           ) | Out-File dist\WierBrowser\BUILD-INFO.txt -Encoding utf8
-          "$exeHash  WierBrowser.exe" | Out-File "dist\WierBrowser\SHA256SUMS.txt" -Encoding ascii
           $name = "WierBrowser-windows-x64.zip"
           Compress-Archive -Path dist\WierBrowser -DestinationPath "dist\$name"
           $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
-          @(
-            "$hash  $name"
-            "$exeHash  WierBrowser.exe"
-          ) | Out-File "dist\SHA256SUMS.txt" -Encoding ascii
+          "$hash  $name" | Out-File "dist\SHA256SUMS.txt" -Encoding ascii
+          "$exeHash  WierBrowser.exe" | Out-File "dist\SHA256SUMS.txt" -Encoding ascii -Append
           "Размер exe: {0:N1} МБ" -f ((Get-Item $src).Length / 1MB)
           Get-Content dist\SHA256SUMS.txt
 
