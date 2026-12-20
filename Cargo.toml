@@ -38,9 +38,10 @@ euclid = "0.22"
 log = "0.4"
 
 [features]
-# Графический бэкенд ANGLE (EGL поверх Direct3D 11) вместо WGL. Нужен там, где нет аппаратного
-# OpenGL с WGL_NV_DX_interop2 (например, GitHub-раннер без GPU): ANGLE работает на программном
-# адаптере Direct3D "Microsoft Basic Render Driver". Рядом с exe нужны libEGL.dll и libGLESv2.dll.
+# Основной графический бэкенд: ANGLE (EGL поверх Direct3D 11). Рядом с exe нужны libEGL.dll и
+# libGLESv2.dll. WGL-бэкенд (`--no-default-features`) на NVIDIA GTX 960 падает в nvoglv64.dll
+# (поток WebGL), причина не устранена; он не поставляется.
+default = ["angle"]
 angle = ["servo/no-wgl"]
 
 [profile.dev]

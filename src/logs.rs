@@ -86,6 +86,12 @@ pub fn supervise() -> std::io::Result<ExitCode> {
         .args(std::env::args_os().skip(1))
         .env(CHILD_ENV, "1")
         .env("RUST_BACKTRACE", "1")
+        // Предупреждения и ошибки Servo (сеть, скрипты, TLS) попадают в журнал; пользователь может
+        // задать RUST_LOG сам, например `info`.
+        .env(
+            "RUST_LOG",
+            std::env::var_os("RUST_LOG").unwrap_or_else(|| "warn".into()),
+        )
         .stderr(Stdio::piped())
         .spawn()?;
     // Всё, что браузер пишет в stderr, проходит через редактор: в журнал не попадают

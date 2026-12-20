@@ -85,16 +85,36 @@ impl Shared {
 }
 
 impl WebViewDelegate for Shared {
+    // Ошибки и предупреждения из консоли страницы (в том числе необработанные исключения JavaScript)
+    // идут в журнал: без них не видно, почему сайт показывается пустым. Строки проходят через
+    // редактор секретов; число строк за запуск и длина строки ограничены.
+    fn show_console_message(&self, _w: WebView, level: servo::ConsoleLogLevel, message: String) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static LOGGED: AtomicUsize = AtomicUsize::new(0);
+        if matches!(
+            level,
+            servo::ConsoleLogLevel::Trace | servo::ConsoleLogLevel::Debug
+        ) {
+            return;
+        }
+        if LOGGED.fetch_add(1, Ordering::Relaxed) >= 1500 {
+            return;
+        }
+        let short: String = message.chars().take(400).collect();
+        eprintln!("[страница {level:?}] {}", logs::redact(&short));
+    }
     fn notify_new_frame_ready(&self, w: WebView) {
         self.push(&w, Event::Frame);
     }
     fn notify_url_changed(&self, w: WebView, url: Url) {
+        eprintln!("[переход] {}", logs::redact(url.as_str()));
         self.push(&w, Event::Url(url));
     }
     fn notify_page_title_changed(&self, w: WebView, title: Option<String>) {
         self.push(&w, Event::Title(title));
     }
     fn notify_load_status_changed(&self, w: WebView, status: LoadStatus) {
+        eprintln!("[загрузка] {status:?}");
         self.push(&w, Event::Loading(!matches!(status, LoadStatus::Complete)));
     }
     fn notify_history_changed(&self, w: WebView, entries: Vec<Url>, current: usize) {

@@ -10,20 +10,20 @@ on:
 permissions:
   contents: read
 
-# Что проверяет каждый job:
-#   build-release    — компиляция Release (WGL), модульные тесты (в т.ч. настоящий DPAPI), запуск --version.
-#                      Запуск браузера с графикой здесь НЕ проверяется.
-#   integration      — ОБЯЗАТЕЛЬНО: --gl-probe и 7 интеграционных тестов с настоящим WierBrowser на ANGLE.
-#   wgl-diagnostics  — справочно: что делает WGL на этом раннере. Не блокирует: у виртуального
-#                      раннера нет GPU, и отсутствие WGL-контекста не говорит о неисправности браузера.
-#   package          — portable ZIP; только после build-release И integration.
-#   release          — публикация только для тегов v*, только после package.
+# Один job, два артефакта:
+#   WierBrowser-windows-x64 — ZIP с ANGLE-сборкой (WebGL включён). Создаётся только если прошли ВСЕ проверки.
+#   build-logs              — только текстовые файлы: журналы каждого шага, версии, результат
+#                             --gl-probe и журналы интеграционных тестов. Загружается всегда.
+# Проверки (все обязательные, без continue-on-error): формат, зависимости, модульные тесты
+# (в т.ч. настоящий DPAPI), сборка ANGLE, --gl-probe и интеграционные тесты на ANGLE
+# (у раннера нет GPU: программный адаптер Direct3D). WGL в сборку не входит
+# (падает на NVIDIA, причина не устранена; код доступен через --no-default-features).
 jobs:
-  build-release:
+  build:
     runs-on: windows-2022
-    timeout-minutes: 240
+    timeout-minutes: 360
     env:
-      CARGO_TERM_COLOR: always
+      CARGO_TERM_COLOR: never
       AWS_LC_SYS_PREBUILT_NASM: "1"
       LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
     steps:
@@ -39,296 +39,129 @@ jobs:
       - name: Restore Cargo cache
         uses: Swatinem/rust-cache@v2
         with:
+          workspaces: |
+            . -> target
           cache-on-failure: true
+
+      - name: Environment and provenance
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path logs | Out-Null
+          "WIER_GIT_SHA=${{ github.sha }}" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          "WIER_BUILD_DATE=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+          $v = rustc -vV
+          $info = @("commit: ${{ github.sha }}", "run: ${{ github.run_number }}", "ref: ${{ github.ref }}") + $v + (cargo -V) + (Get-CimInstance Win32_VideoController | ForEach-Object { "GPU: $($_.Name) driver $($_.DriverVersion)" }) + (Get-CimInstance Win32_OperatingSystem | ForEach-Object { "OS: $($_.Caption) $($_.Version)" })
+          $info | Out-File logs\00-environment.txt -Encoding utf8
+          $info
+          if (-not ($v -match 'host: x86_64-pc-windows-msvc')) { throw "Нужен x86_64-pc-windows-msvc" }
 
       - name: Validate dependencies
         shell: bash
         run: |
           tree=$(cargo tree --locked --prefix none -e normal)
+          echo "$tree" > logs/01-dependency-tree.txt
           if grep -iE '^(wry|tauri|webview2|webview2-com|cef|cef-dll-sys) ' <<<"$tree"; then
             echo "::error::В дереве зависимостей найден запрещённый движок или обёртка"
             exit 1
           fi
 
-      # Servo при сборке запускает Python для генерации кода (stylo, servo-script-bindings).
-      # Это инструмент сборки на раннере GitHub (Python там уже установлен); в программу,
-      # установщик и наш код он не попадает.
-      # Одни и те же значения для тестов и сборки: иначе build.rs пересоберёт exe с другими.
-      - name: Record build provenance
-        shell: pwsh
-        run: |
-          "WIER_GIT_SHA=${{ github.sha }}" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
-          "WIER_BUILD_DATE=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
-
       - name: Check formatting
-        run: cargo fmt --check -p wierbrowser
-
-      - name: Run Rust unit tests (real DPAPI, storage, migration, cookies; no window or OpenGL)
-        run: cargo test --release --locked --workspace
-
-      - name: Build Windows x64 Release
-        run: cargo build --release --locked
-
-      - name: Verify release executable exists and prints its version
         shell: pwsh
         run: |
-          $exe = "target\release\wierbrowser.exe"
-          if (-not (Test-Path -LiteralPath $exe)) { throw "Release-сборка не создала $exe" }
-          "Размер exe: {0:N1} МБ" -f ((Get-Item $exe).Length / 1MB)
-          $p = Start-Process $exe -ArgumentList '--version' -Wait -PassThru -RedirectStandardOutput version.txt
-          Get-Content version.txt
-          if ($p.ExitCode -ne 0) { throw "exe завершился с кодом $($p.ExitCode)" }
+          $ErrorActionPreference = 'Continue'
+          cargo fmt --check -p wierbrowser 2>&1 | Tee-Object logs\02-fmt.txt
+          if ($LASTEXITCODE -ne 0) { throw "cargo fmt --check: код $LASTEXITCODE" }
 
-      - name: Upload release executable (input for package and diagnostics)
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-exe
-          path: target/release/wierbrowser.exe
-          if-no-files-found: error
-          retention-days: 3
-
-      # Символы (PDB) нужны, чтобы разобрать дамп падения на Windows: без них адреса в WierBrowser.exe
-      # не превращаются в имена функций. В пакет для пользователей PDB не входит.
-      - name: Upload debug symbols (PDB)
-        uses: actions/upload-artifact@v4
-        with:
-          name: wierbrowser-pdb
-          path: target/release/wierbrowser.pdb
-          if-no-files-found: warn
-          retention-days: 14
-
-  # Обязательные проверки запуска. На раннере GitHub нет GPU, а WGL-бэкенд surfman требует
-  # аппаратного Direct3D 11 и WGL_NV_DX_interop2, поэтому тесты идут на бэкенде ANGLE
-  # (EGL поверх Direct3D 11, программный адаптер Basic Render Driver). Отличается только
-  # графический бэкенд; остальной код браузера тот же. Выпускаемый exe собирается с WGL.
-  integration:
-    runs-on: windows-2022
-    timeout-minutes: 240
-    env:
-      CARGO_TERM_COLOR: always
-      CARGO_TARGET_DIR: target-angle
-      AWS_LC_SYS_PREBUILT_NASM: "1"
-      LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
-    steps:
-      - name: Checkout repository
-        uses: actions/checkout@v4
-
-      - name: Install Rust toolchain
-        uses: dtolnay/rust-toolchain@master
-        with:
-          toolchain: "1.97.0"
-
-      - name: Restore Cargo cache
-        uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: ". -> target-angle"
-          cache-on-failure: true
-
-      - name: Check target triple is MSVC
+      - name: Unit tests (real DPAPI, storage, migration, cookies; no window)
         shell: pwsh
         run: |
-          $v = rustc -vV
-          $v
-          if (-not ($v -match 'host: x86_64-pc-windows-msvc')) { throw "Нужен x86_64-pc-windows-msvc" }
+          $ErrorActionPreference = 'Continue'
+          cargo test --release --locked --workspace 2>&1 | Tee-Object logs\03-unit-tests.txt
+          if ($LASTEXITCODE -ne 0) { throw "unit tests: код $LASTEXITCODE" }
 
-      - name: Record build provenance
+      - name: Build ANGLE (main)
         shell: pwsh
         run: |
-          "WIER_GIT_SHA=${{ github.sha }}" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
-          "WIER_BUILD_DATE=$((Get-Date).ToUniversalTime().ToString('yyyy-MM-dd'))" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
-
-      - name: Build test binaries (ANGLE backend)
-        run: cargo test --release --locked --features angle --test browser --no-run
-
-      - name: Place ANGLE DLLs next to the executable
-        shell: pwsh
-        run: |
-          $dir = "target-angle\release"
+          $ErrorActionPreference = 'Continue'
+          cargo build --release --locked 2>&1 | Tee-Object logs\04-build-angle.txt
+          if ($LASTEXITCODE -ne 0) { throw "сборка ANGLE: код $LASTEXITCODE" }
+          $dir = "target\release"
           foreach ($name in "libEGL.dll", "libGLESv2.dll") {
             $f = Get-ChildItem "$dir\build\mozangle-*\out\$name" -ErrorAction SilentlyContinue | Select-Object -First 1
             if (-not $f) { throw "$name не найден в каталоге сборки mozangle" }
             Copy-Item -LiteralPath $f.FullName -Destination $dir
-            "$name <- $($f.FullName)"
           }
+          if (-not (Test-Path "$dir\wierbrowser.exe")) { throw "wierbrowser.exe не создан" }
+          & "$dir\wierbrowser.exe" --version 2>&1 | Tee-Object logs\05-version-angle.txt
+          if ($LASTEXITCODE -ne 0) { throw "--version (ANGLE): код $LASTEXITCODE" }
 
-      # Отдельная проверка до тестов: окно winit + настоящий OpenGL ES контекст Servo.
-      # Успешная установка библиотек ничего не доказывает; считается только этот результат.
-      - name: Probe real OpenGL context
+      - name: Probe real OpenGL context (ANGLE)
         shell: pwsh
         run: |
-          $out = & target-angle\release\wierbrowser.exe --gl-probe 2>&1 | Out-String
+          $ErrorActionPreference = 'Continue'
+          $out = & target\release\wierbrowser.exe --gl-probe 2>&1 | Out-String
           $code = $LASTEXITCODE
           $out
-          $out | Out-File probe-angle.txt -Encoding utf8
-          "### OpenGL probe (ANGLE), exit code $code`n``````n$out`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          "exit code: $code`n$out" | Out-File logs\06-gl-probe-angle.txt -Encoding utf8
           if ($code -ne 0) { throw "OpenGL-контекст не создан (код $code)" }
 
-      - name: Run integration tests
-        run: cargo test --release --locked --features angle --test browser -- --ignored --test-threads=1
-
-      # Второй вариант портативной сборки: тот же браузер на бэкенде ANGLE (Direct3D 11). Собирается
-      # только после успешных --gl-probe и интеграционных тестов. Нужен для компьютеров, где WGL
-      # нестабилен (воспроизведённое падение WebGL на NVIDIA). Запуск на реальной Windows не проверен.
-      - name: Package ANGLE portable build
+      - name: Integration tests (ANGLE)
         shell: pwsh
         run: |
-          $dir = "target-angle\release"
-          New-Item -ItemType Directory -Force -Path dist-angle\WierBrowser | Out-Null
+          $ErrorActionPreference = 'Continue'
+          cargo test --release --locked --test browser -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object logs\07-integration-tests.txt
+          if ($LASTEXITCODE -ne 0) { throw "интеграционные тесты: код $LASTEXITCODE" }
+
+      - name: Package ZIP (ANGLE + WebGL)
+        shell: pwsh
+        run: |
+          $root = "dist\WierBrowser"
+          New-Item -ItemType Directory -Force -Path $root | Out-Null
           foreach ($f in "wierbrowser.exe", "libEGL.dll", "libGLESv2.dll") {
-            if (-not (Test-Path -LiteralPath "$dir\$f")) { throw "$f не найден" }
-            Copy-Item -LiteralPath "$dir\$f" -Destination "dist-angle\WierBrowser\$($f -replace '^wierbrowser','WierBrowser')"
+            if (-not (Test-Path -LiteralPath "target\release\$f")) { throw "$f не найден перед упаковкой" }
           }
+          Copy-Item target\release\wierbrowser.exe "$root\WierBrowser.exe"
+          Copy-Item target\release\libEGL.dll, target\release\libGLESv2.dll "$root\"
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Select-Object -Last 1
           if (-not $crt) { throw "Visual C++ runtime not found" }
-          Copy-Item "$($crt.FullName)\*.dll" dist-angle\WierBrowser\
-          $version = (& dist-angle\WierBrowser\WierBrowser.exe --version) -join " "
-          $hash = (Get-FileHash dist-angle\WierBrowser\WierBrowser.exe -Algorithm SHA256).Hash.ToLower()
+          Copy-Item "$($crt.FullName)\*.dll" "$root\"
+          $a = (Get-FileHash "$root\WierBrowser.exe" -Algorithm SHA256).Hash.ToLower()
           @(
-            "$version",
+            (Get-Content logs\05-version-angle.txt -Raw).Trim(),
             "Commit: ${{ github.sha }}",
-            "Graphics backend: ANGLE (Direct3D 11)",
-            "WierBrowser.exe SHA-256: $hash",
-            "Проверки CI: --gl-probe и интеграционные тесты пройдены на ANGLE (программный адаптер).",
-            "НЕ проверено автоматически: запуск на реальной Windows 10/11 с GPU."
-          ) | Out-File dist-angle\WierBrowser\BUILD-INFO.txt -Encoding utf8
-          Compress-Archive -Path dist-angle\WierBrowser -DestinationPath dist-angle\WierBrowser-windows-x64-ANGLE.zip
-          $zipHash = (Get-FileHash dist-angle\WierBrowser-windows-x64-ANGLE.zip -Algorithm SHA256).Hash.ToLower()
-          "$zipHash  WierBrowser-windows-x64-ANGLE.zip" | Out-File dist-angle\SHA256SUMS.txt -Encoding ascii
-          "$hash  WierBrowser.exe" | Out-File dist-angle\SHA256SUMS.txt -Encoding ascii -Append
-          Get-Content dist-angle\SHA256SUMS.txt
-
-      - name: Upload ANGLE portable build
-        uses: actions/upload-artifact@v4
-        with:
-          name: WierBrowser-windows-x64-ANGLE
-          path: |
-            dist-angle/WierBrowser-windows-x64-ANGLE.zip
-            dist-angle/SHA256SUMS.txt
-          if-no-files-found: error
-
-      - name: Upload OpenGL and test diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: integration-diagnostics
-          path: |
-            probe-angle.txt
-            ${{ runner.temp }}/wier-it-*
-          if-no-files-found: ignore
-
-  # Справочная диагностика WGL на виртуальном раннере. Результат пишется в сводку и артефакт;
-  # он не влияет на package/release, потому что нужен только для понимания окружения.
-  wgl-diagnostics:
-    needs: build-release
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - name: Download release executable
-        uses: actions/download-artifact@v4
-        with:
-          name: release-exe
-          path: exe
-
-      - name: Create diagnostic folders
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path diag | Out-Null
-          New-Item -ItemType Directory -Force -Path diag\mesa | Out-Null
-
-      - name: WGL probe with the system OpenGL
-        shell: pwsh
-        run: |
-          $out = "diag\report-wgl.txt"
-          $lines = @()
-          $lines += "== rustc/host (раннер) =="; $lines += (Get-CimInstance Win32_OperatingSystem | Select-Object Caption, Version | Out-String)
-          $lines += "== video controllers =="
-          $lines += (Get-CimInstance Win32_VideoController | Format-List Name, DriverVersion, AdapterCompatibility, Status | Out-String)
-          $lines += "== opengl32.dll in System32 =="
-          $lines += (Get-Item "$env:WINDIR\System32\opengl32.dll" | Select-Object FullName, @{n='Version';e={$_.VersionInfo.FileVersion}} | Out-String)
-          $lines += "== PATH =="; $lines += ($env:PATH -split ';')
-          $lines += "== wierbrowser --gl-probe (WGL, системный OpenGL) =="
-          $lines += (& exe\wierbrowser.exe --gl-probe 2>&1 | Out-String)
-          $lines += "exit code: $LASTEXITCODE (ненулевой код на раннере без GPU ожидаем)"
-          $lines | Out-File $out -Encoding utf8
-          Get-Content $out
-          "### WGL, системный OpenGL`n``````n$((Get-Content $out -Raw))`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          exit 0
-
-      - name: Install Mesa llvmpipe for the WGL experiment
-        uses: f3d-app/install-mesa-windows-action@v1
-        with:
-          path: ${{ github.workspace }}/diag/mesa
-
-      - name: WGL probe with Mesa next to the executable
-        shell: pwsh
-        run: |
-          New-Item -ItemType Directory -Force -Path diag\mesa | Out-Null
-          Copy-Item -LiteralPath exe\wierbrowser.exe -Destination diag\mesa\wierbrowser.exe -Force
-          $out = "diag\report-mesa.txt"
-          $lines = @("== diag\mesa содержимое ==") + (Get-ChildItem diag\mesa | ForEach-Object Name)
-          $lines += "== wierbrowser --gl-probe (WGL + Mesa рядом с exe) =="
-          $lines += (& diag\mesa\wierbrowser.exe --gl-probe 2>&1 | Out-String)
-          $lines += "exit code: $LASTEXITCODE"
-          $lines | Out-File $out -Encoding utf8
-          Get-Content $out
-          "### WGL + Mesa`n``````n$((Get-Content $out -Raw))`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
-          exit 0
-
-      - name: Upload OpenGL diagnostics
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: gl-diagnostics
-          path: diag/report-*.txt
-          if-no-files-found: ignore
-
-  # Упаковка только после успешной Release-сборки и обязательных интеграционных тестов.
-  package:
-    needs: [build-release, integration]
-    runs-on: windows-2022
-    timeout-minutes: 30
-    steps:
-      - name: Download release executable
-        uses: actions/download-artifact@v4
-        with:
-          name: release-exe
-          path: exe
-
-      - name: Package portable build and SHA-256
-        shell: pwsh
-        run: |
-          $src = "exe\wierbrowser.exe"
-          if (-not (Test-Path -LiteralPath $src)) { throw "wierbrowser.exe не найден перед упаковкой" }
-          New-Item -ItemType Directory -Force -Path dist\WierBrowser | Out-Null
-          Copy-Item -LiteralPath $src -Destination dist\WierBrowser\WierBrowser.exe
-          # Ресурсы Servo вшиты в exe (feature baked-in-resources); WGL-сборка не требует ANGLE.
-          # Нужен только распространяемый пакет Visual C++.
-          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
-          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Select-Object -Last 1
-          if (-not $crt) { throw "Visual C++ runtime not found" }
-          Copy-Item "$($crt.FullName)\*.dll" dist\WierBrowser\
-          $exeHash = (Get-FileHash dist\WierBrowser\WierBrowser.exe -Algorithm SHA256).Hash.ToLower()
-          $version = (& dist\WierBrowser\WierBrowser.exe --version) -join " "
-          if ($LASTEXITCODE -ne 0) { throw "--version завершился с кодом $LASTEXITCODE" }
-          @(
-            "$version",
-            "Commit: ${{ github.sha }}",
-            "Servo: 0.9.0",
-            "Architecture: x64",
-            "WierBrowser.exe SHA-256: $exeHash",
-            "Проверки CI: Release собран, модульные тесты и интеграционные тесты (бэкенд ANGLE) пройдены.",
-            "НЕ проверено автоматически: запуск этого exe (бэкенд WGL) на реальной Windows 10/11 с GPU."
-          ) | Out-File dist\WierBrowser\BUILD-INFO.txt -Encoding utf8
+            "",
+            "WierBrowser.exe (графика: ANGLE, EGL поверх Direct3D 11; WebGL включён) SHA-256: $a",
+            "",
+            "Проверено в CI: формат, модульные тесты, сборка, --gl-probe и интеграционные тесты (в т.ч. WebGL) на ANGLE с программным адаптером.",
+            "НЕ проверено в CI: запуск на реальной Windows с GPU. Вручную на GTX 960 (пользователь): get.webgl.org работает на ANGLE."
+          ) | Out-File "$root\BUILD-INFO.txt" -Encoding utf8
           $name = "WierBrowser-windows-x64.zip"
-          Compress-Archive -Path dist\WierBrowser -DestinationPath "dist\$name"
-          $hash = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
-          "$hash  $name" | Out-File "dist\SHA256SUMS.txt" -Encoding ascii
-          "$exeHash  WierBrowser.exe" | Out-File "dist\SHA256SUMS.txt" -Encoding ascii -Append
-          "Размер exe: {0:N1} МБ" -f ((Get-Item $src).Length / 1MB)
-          Get-Content dist\SHA256SUMS.txt
+          Compress-Archive -Path $root -DestinationPath "dist\$name"
+          $h = (Get-FileHash "dist\$name" -Algorithm SHA256).Hash.ToLower()
+          "$h  $name" | Out-File dist\SHA256SUMS.txt -Encoding ascii
+          Get-Content dist\SHA256SUMS.txt | Tee-Object logs\10-package.txt
 
-      - name: Upload artifact
+      - name: Collect test diagnostics
+        if: always()
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path logs\test-runs | Out-Null
+          @([IO.Path]::GetTempPath(), $env:RUNNER_TEMP) | Where-Object { $_ } | Select-Object -Unique | ForEach-Object { Get-ChildItem $_ -Directory -Filter "wier-it-*" -ErrorAction SilentlyContinue } | ForEach-Object {
+            $d = "logs\test-runs\$($_.Name)"
+            New-Item -ItemType Directory -Force -Path $d | Out-Null
+            Get-ChildItem $_.FullName -Recurse -File -Include *.log,*.txt -ErrorAction SilentlyContinue | ForEach-Object { Copy-Item $_.FullName $d -ErrorAction SilentlyContinue }
+          }
+
+      - name: Upload build logs (text only)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-logs
+          path: logs/
+          if-no-files-found: warn
+
+      - name: Upload ZIP
         uses: actions/upload-artifact@v4
         with:
           name: WierBrowser-windows-x64
@@ -339,7 +172,7 @@ jobs:
 
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: package
+    needs: build
     runs-on: ubuntu-latest
     permissions:
       contents: write
