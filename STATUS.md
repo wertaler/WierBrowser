@@ -69,3 +69,14 @@
 `WierBrowser-windows-x64` — ZIP только с ANGLE-сборкой (WebGL включён; WGL не поставляется), только если прошли все проверки;
 `build-logs` — текстовые журналы каждого шага, версии, `--gl-probe`, журналы интеграционных тестов (загружается всегда).
 PDB, отдельные exe и диагностика WGL на раннере больше не публикуются. Не запускалось в GitHub Actions.
+
+## YouTube: найденная причина пустых результатов (2026-12-20)
+
+Из лога: исключение в скрипте YouTube `base_module_set ... :2419:116`. Код в этой точке:
+`if(window.IntersectionObserver) return new NWI(T); throw new TypeError("ki");`.
+В Servo 0.9 IntersectionObserver реализован, но выключен настройкой `dom_intersection_observer_enabled`.
+Исправление: настройка включена в `Preferences` (src/main.rs).
+
+- Тест `intersection_observer_is_available_and_reports_visible_element` (tests/browser.rs): красный без настройки, зелёный с ней (Linux, xvfb, не ANGLE); весь набор 9/9 на Linux.
+- Что реально YouTube покажет после этого — НЕ проверено: на Windows и на самом YouTube не запускалось.
+- Открыто: ошибки разбора SVG `default namespace ... is already defined` (логотип/значки YouTube и Google), причина не изучена.

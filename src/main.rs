@@ -272,6 +272,9 @@ impl Browser {
             .opts(opts)
             .preferences(Preferences {
                 devtools_server_enabled: false,
+                // Скрипты YouTube (и многих сайтов) проверяют window.IntersectionObserver и без него
+                // падают; в Servo 0.9 реализация есть, но выключена по умолчанию.
+                dom_intersection_observer_enabled: true,
                 ..Preferences::default()
             })
             .event_loop_waker(Box::new(waker))

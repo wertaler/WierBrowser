@@ -120,6 +120,24 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Hit>>) {
              <link id=l rel=stylesheet href=/a.css><p>hello"
                 .into(),
         ),
+        // IntersectionObserver: без него скрипты YouTube бросают исключение и список результатов
+        // поиска не рисуется (см. STATUS.md). Страница сообщает, есть ли API и приходят ли записи.
+        "/io" => (
+            "text/html",
+            "",
+            r#"<!DOCTYPE html><title>io</title><body style="margin:0"><div id=t style="width:100px;height:100px;background:#c00"></div><script>
+function hit(p){fetch(p)}
+if(typeof window.IntersectionObserver!=="function"){hit("/io-fail-missing")}else{
+  try{
+    var o=new IntersectionObserver(function(es){hit(es.some(function(e){return e.isIntersecting})?"/io-ok":"/io-fail-not-intersecting");o.disconnect()});
+    o.observe(document.getElementById("t"));
+    setTimeout(function(){hit("/io-fail-timeout")},8000);
+  }catch(e){hit("/io-fail-exception-"+encodeURIComponent(String(e.message||e)))}
+}
+</script>"#
+                .into(),
+        ),
+
         // Настоящий WebGL: контексты 1 и 2, шейдеры, текстуры, resize, пересоздание и кадры
         // для WebRender. Каждый шаг сообщает о результате отдельным обращением /gl-ok-* или /gl-fail-*.
         "/webgl" => (
@@ -451,5 +469,22 @@ fn webgl_pipeline_works_and_does_not_crash() {
     assert!(
         hits.iter().any(|p| p == "/gl-frames"),
         "кадры не дошли до конца: {hits:?}"
+    );
+}
+
+/// Скрипты YouTube проверяют `window.IntersectionObserver` и без него бросают исключение
+/// (`throw new TypeError("ki")`), после чего результаты поиска не отображаются.
+#[test]
+#[ignore = "нужен графический сеанс"]
+fn intersection_observer_is_available_and_reports_visible_element() {
+    let (site, data) = (Site::start(), data_dir("io"));
+    let mark = site.mark();
+    let mut browser = Browser::start(&data, &site.url("/io"));
+    std::thread::sleep(Duration::from_secs(12));
+    let hits = site.hits_since(mark);
+    assert!(
+        hits.iter().any(|p| p == "/io-ok"),
+        "IntersectionObserver не сработал: {hits:?}\n{}",
+        browser.report()
     );
 }
