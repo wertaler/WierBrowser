@@ -1096,10 +1096,11 @@ impl ApplicationHandler<Wake> for App {
 /// Версия, коммит и дата сборки (то же самое записано в BUILD-INFO.txt пакета).
 fn version_line() -> String {
     format!(
-        "WierBrowser {} (commit {}, Servo 0.9.0, {}, built {})",
+        "WierBrowser {} (commit {}, Servo 0.9.0, {}, {}, built {})",
         env!("CARGO_PKG_VERSION"),
         env!("WIER_GIT_SHA"),
         std::env::consts::ARCH,
+        if cfg!(feature = "angle") { "ANGLE" } else { "WGL" },
         env!("WIER_BUILD_DATE")
     )
 }

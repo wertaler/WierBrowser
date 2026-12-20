@@ -166,6 +166,47 @@ jobs:
       - name: Run integration tests
         run: cargo test --release --locked --features angle --test browser -- --ignored --test-threads=1
 
+      # Второй вариант портативной сборки: тот же браузер на бэкенде ANGLE (Direct3D 11). Собирается
+      # только после успешных --gl-probe и интеграционных тестов. Нужен для компьютеров, где WGL
+      # нестабилен (воспроизведённое падение WebGL на NVIDIA). Запуск на реальной Windows не проверен.
+      - name: Package ANGLE portable build
+        shell: pwsh
+        run: |
+          $dir = "target-angle\release"
+          New-Item -ItemType Directory -Force -Path dist-angle\WierBrowser | Out-Null
+          foreach ($f in "wierbrowser.exe", "libEGL.dll", "libGLESv2.dll") {
+            if (-not (Test-Path -LiteralPath "$dir\$f")) { throw "$f не найден" }
+            Copy-Item -LiteralPath "$dir\$f" -Destination "dist-angle\WierBrowser\$($f -replace '^wierbrowser','WierBrowser')"
+          }
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Select-Object -Last 1
+          if (-not $crt) { throw "Visual C++ runtime not found" }
+          Copy-Item "$($crt.FullName)\*.dll" dist-angle\WierBrowser\
+          $version = (& dist-angle\WierBrowser\WierBrowser.exe --version) -join " "
+          $hash = (Get-FileHash dist-angle\WierBrowser\WierBrowser.exe -Algorithm SHA256).Hash.ToLower()
+          @(
+            "$version",
+            "Commit: ${{ github.sha }}",
+            "Graphics backend: ANGLE (Direct3D 11)",
+            "WierBrowser.exe SHA-256: $hash",
+            "Проверки CI: --gl-probe и интеграционные тесты пройдены на ANGLE (программный адаптер).",
+            "НЕ проверено автоматически: запуск на реальной Windows 10/11 с GPU."
+          ) | Out-File dist-angle\WierBrowser\BUILD-INFO.txt -Encoding utf8
+          Compress-Archive -Path dist-angle\WierBrowser -DestinationPath dist-angle\WierBrowser-windows-x64-ANGLE.zip
+          $zipHash = (Get-FileHash dist-angle\WierBrowser-windows-x64-ANGLE.zip -Algorithm SHA256).Hash.ToLower()
+          "$zipHash  WierBrowser-windows-x64-ANGLE.zip" | Out-File dist-angle\SHA256SUMS.txt -Encoding ascii
+          "$hash  WierBrowser.exe" | Out-File dist-angle\SHA256SUMS.txt -Encoding ascii -Append
+          Get-Content dist-angle\SHA256SUMS.txt
+
+      - name: Upload ANGLE portable build
+        uses: actions/upload-artifact@v4
+        with:
+          name: WierBrowser-windows-x64-ANGLE
+          path: |
+            dist-angle/WierBrowser-windows-x64-ANGLE.zip
+            dist-angle/SHA256SUMS.txt
+          if-no-files-found: error
+
       - name: Upload OpenGL and test diagnostics
         if: always()
         uses: actions/upload-artifact@v4
