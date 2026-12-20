@@ -87,6 +87,16 @@ jobs:
           if-no-files-found: error
           retention-days: 3
 
+      # Символы (PDB) нужны, чтобы разобрать дамп падения на Windows: без них адреса в WierBrowser.exe
+      # не превращаются в имена функций. В пакет для пользователей PDB не входит.
+      - name: Upload debug symbols (PDB)
+        uses: actions/upload-artifact@v4
+        with:
+          name: wierbrowser-pdb
+          path: target/release/wierbrowser.pdb
+          if-no-files-found: warn
+          retention-days: 14
+
   # Обязательные проверки запуска. На раннере GitHub нет GPU, а WGL-бэкенд surfman требует
   # аппаратного Direct3D 11 и WGL_NV_DX_interop2, поэтому тесты идут на бэкенде ANGLE
   # (EGL поверх Direct3D 11, программный адаптер Basic Render Driver). Отличается только
@@ -202,6 +212,7 @@ jobs:
           $lines | Out-File $out -Encoding utf8
           Get-Content $out
           "### WGL, системный OpenGL`n``````n$((Get-Content $out -Raw))`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          exit 0
 
       - name: Install Mesa llvmpipe for the WGL experiment
         uses: f3d-app/install-mesa-windows-action@v1
@@ -221,6 +232,7 @@ jobs:
           $lines | Out-File $out -Encoding utf8
           Get-Content $out
           "### WGL + Mesa`n``````n$((Get-Content $out -Raw))`n``````" | Out-File -Append -Encoding utf8 $env:GITHUB_STEP_SUMMARY
+          exit 0
 
       - name: Upload OpenGL diagnostics
         if: always()

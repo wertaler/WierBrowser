@@ -74,9 +74,11 @@ pub fn supervise() -> std::io::Result<ExitCode> {
     let mut log = open()?;
     writeln!(
         log,
-        "\n==== {} UTC  запуск WierBrowser {} ({} {})",
+        "\n==== {} UTC  запуск WierBrowser {} (commit {}, built {}, {} {})",
         now(),
         env!("CARGO_PKG_VERSION"),
+        env!("WIER_GIT_SHA"),
+        env!("WIER_BUILD_DATE"),
         std::env::consts::OS,
         std::env::consts::ARCH
     )?;
