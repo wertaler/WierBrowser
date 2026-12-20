@@ -1100,7 +1100,11 @@ fn version_line() -> String {
         env!("CARGO_PKG_VERSION"),
         env!("WIER_GIT_SHA"),
         std::env::consts::ARCH,
-        if cfg!(feature = "angle") { "ANGLE" } else { "WGL" },
+        if cfg!(feature = "angle") {
+            "ANGLE"
+        } else {
+            "WGL"
+        },
         env!("WIER_BUILD_DATE")
     )
 }
