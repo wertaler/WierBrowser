@@ -89,3 +89,9 @@ PDB, отдельные exe и диагностика WGL на раннере б
 - **Сеть**: в логе пользователя `ProxyError(... dns error ... «Этот хост неизвестен»)` без имени хоста; теперь в журнал пишется хост. Причина (системный прокси/DNS, какие хосты) не установлена.
 - Остальное из лога: `SecurityError: The operation is insecure` (gstatic og), `No valid entry type provided to observe()`, на google.com/sorry — капча Google; не исследовались.
 - Не проверено: Windows/ANGLE на реальном ПК после этих правок.
+
+## MSE: первая сборка в CI (2026-12-21)
+
+Сборка упала на `dom_struct`: поля `GlobalScope::media_source_urls` и `SourceBuffer::stream` не могут быть `pub`. Поля сделаны приватными, добавлены методы доступа
+(`register_media_source_url`, `media_source_for_url`, `revoke_media_source_url`, `SourceBuffer::stream()`). Локально не компилировалось (нужны привязки WebIDL и GStreamer только в CI);
+могут проявиться следующие ошибки компиляции, закрытые этим макросом. MSE на YouTube не проверен.

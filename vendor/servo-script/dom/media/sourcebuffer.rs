@@ -33,7 +33,7 @@ pub(crate) struct SourceBuffer {
     removing: Cell<bool>,
     #[no_trace]
     #[ignore_malloc_size_of = "GStreamer objects and compressed samples"]
-    pub(crate) stream: RefCell<wier_mse::Stream>,
+    stream: RefCell<wier_mse::Stream>,
     mode: Cell<AppendMode>,
     offset: Cell<f64>,
     start: Cell<f64>,
@@ -41,6 +41,11 @@ pub(crate) struct SourceBuffer {
 }
 
 impl SourceBuffer {
+    /// Доступ к потоку из HTMLMediaElement (поле приватно: требование `dom_struct`).
+    pub(crate) fn stream(&self) -> &RefCell<wier_mse::Stream> {
+        &self.stream
+    }
+
     pub(crate) fn new(
         cx: &mut JSContext,
         source: &MediaSource,

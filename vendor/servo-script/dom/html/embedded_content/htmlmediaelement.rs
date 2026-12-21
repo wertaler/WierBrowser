@@ -1636,7 +1636,7 @@ impl HTMLMediaElement {
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
     fn resource_fetch_algorithm(&self, cx: &JSContext, resource: Resource) {
         let source = match &resource {
-            Resource::Url(url) => self.global().media_source_urls.borrow().get(url.as_str()).map(|s|DomRoot::from_ref(&**s)),
+            Resource::Url(url) => self.global().media_source_for_url(url.as_str()),
             Resource::Object => match self.src_object.borrow().as_ref() {
                 Some(SrcObject::MediaSource(s)) => Some(DomRoot::from_ref(&**s)),
                 _ => None,
@@ -2218,7 +2218,7 @@ impl HTMLMediaElement {
 
         self.current_seek_position.set(time);
         if let Some(source) = self.mse.get() {
-            for b in source.streams() { b.stream.borrow_mut().seek(); }
+            for b in source.streams() { b.stream().borrow_mut().seek(); }
             self.mse_schedule();
         }
 
@@ -2864,7 +2864,7 @@ impl HTMLMediaElement {
         let mut clock = None;
         let mut video = false;
         for buffer in streams {
-            let mut stream = buffer.stream.borrow_mut();
+            let mut stream = buffer.stream().borrow_mut();
             if stream.video() { video = true; }
             let result = stream.poll(position, playing, volume, self.playback_rate.get(), source.ended());
             if let Some(t) = stream.position() {
@@ -2912,7 +2912,7 @@ impl HTMLMediaElement {
             let e=this.root();
             if generation==e.generation_id.get() && e.mse.get().is_some() {
                 if let Some(source) = e.mse.get() {
-                    for buffer in source.streams() { buffer.stream.borrow_mut().seek(); }
+                    for buffer in source.streams() { buffer.stream().borrow_mut().seek(); }
                 }
                 e.media_data_processing_fatal_steps(cx, if network {MEDIA_ERR_NETWORK} else {MEDIA_ERR_DECODE});
             }

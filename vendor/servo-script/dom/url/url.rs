@@ -205,7 +205,7 @@ impl URLMethods<crate::DomTypeHolder> for URL {
 
     fn CreateObjectURL_(global: &GlobalScope, source: &crate::dom::mediasource::MediaSource) -> DOMString {
         let url = URL::unicode_serialization_blob_url(global.origin().immutable(), &Uuid::new_v4());
-        global.media_source_urls.borrow_mut().insert(url.clone(), crate::dom::bindings::root::Dom::from_ref(source));
+        global.register_media_source_url(url.clone(), source);
         DOMString::from(url)
     }
 
@@ -220,7 +220,7 @@ impl URLMethods<crate::DomTypeHolder> for URL {
             url.fragment().is_none() &&
             let Ok(id) = parse_blob_url(&url)
         {
-            if global.media_source_urls.borrow_mut().remove(url.as_str()).is_some() {
+            if global.revoke_media_source_url(url.as_str()) {
                 return;
             }
             let resource_threads = global.resource_threads();

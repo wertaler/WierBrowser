@@ -182,7 +182,7 @@ pub(crate) struct GlobalScope {
     #[no_trace]
     constellation_interest_counts: RefCell<FxHashMap<ConstellationInterest, usize>>,
 
-    pub(crate) media_source_urls: DomRefCell<HashMapTracedValues<String, Dom<crate::dom::mediasource::MediaSource>, FxBuildHasher>>,
+    media_source_urls: DomRefCell<HashMapTracedValues<String, Dom<crate::dom::mediasource::MediaSource>, FxBuildHasher>>,
 
     /// The blobs managed by this global, if any.
     blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
@@ -346,6 +346,20 @@ pub(crate) struct GlobalScope {
 }
 
 impl GlobalScope {
+    /// Реестр blob-URL объектов MediaSource (поле приватно: требование `dom_struct`).
+    pub(crate) fn register_media_source_url(&self, url: String, source: &crate::dom::mediasource::MediaSource) {
+        self.media_source_urls.borrow_mut().insert(url, Dom::from_ref(source));
+    }
+
+    pub(crate) fn media_source_for_url(&self, url: &str) -> Option<DomRoot<crate::dom::mediasource::MediaSource>> {
+        self.media_source_urls.borrow().get(url).map(|s| DomRoot::from_ref(&**s))
+    }
+
+    /// `true`, если URL был зарегистрирован и удалён.
+    pub(crate) fn revoke_media_source_url(&self, url: &str) -> bool {
+        self.media_source_urls.borrow_mut().remove(url).is_some()
+    }
+
     /// Terminate any ongoing fetches, close event source, and clear loaded script modules.
     pub(crate) fn tear_down(&self) {
         self.fetch_group_mut().terminate(self);
