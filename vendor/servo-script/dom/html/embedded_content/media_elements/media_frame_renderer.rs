@@ -220,6 +220,15 @@ impl Drop for MediaFrameRenderer {
     }
 }
 
+#[derive(MallocSizeOf)]
+struct MsePixels(#[conditional_malloc_size_of] Arc<Vec<u8>>);
+
+impl servo_media::player::video::Buffer for MsePixels {
+    fn to_vec(&self) -> Option<servo_media::player::video::VideoFrameData> {
+        Some(servo_media::player::video::VideoFrameData::Raw(self.0.clone()))
+    }
+}
+
 impl VideoFrameRenderer for MediaFrameRenderer {
     fn render(&mut self, frame: VideoFrame) {
         if self.player_id.is_none() ||
@@ -228,6 +237,19 @@ impl VideoFrameRenderer for MediaFrameRenderer {
             return;
         }
 
+        self.submit_frame(frame);
+    }
+}
+
+impl MediaFrameRenderer {
+    pub(crate) fn render_mse(&mut self, picture: wier_mse::Picture) {
+        let pixels = Arc::new(MsePixels(Arc::new(picture.pixels)));
+        if let Some(frame) = VideoFrame::new(picture.width, picture.height, pixels) {
+            self.submit_frame(frame);
+        }
+    }
+
+    fn submit_frame(&mut self, frame: VideoFrame) {
         let mut updates = smallvec::smallvec![];
 
         if let Some(old_image_key) =

@@ -58,7 +58,7 @@ use crate::dom::bindings::codegen::Bindings::TextTrackCueBinding::TextTrackCueMe
 use crate::dom::bindings::codegen::Bindings::URLBinding::URLMethods;
 use crate::dom::bindings::codegen::Bindings::WindowBinding::Window_Binding::WindowMethods;
 use crate::dom::bindings::codegen::UnionTypes::{
-    MediaStreamOrBlob, VideoTrackOrAudioTrackOrTextTrack,
+    MediaStreamOrMediaSourceOrBlob, VideoTrackOrAudioTrackOrTextTrack,
 };
 use crate::dom::bindings::error::{Error, ErrorResult, Fallible};
 use crate::dom::bindings::inheritance::Castable;
@@ -87,6 +87,7 @@ use crate::dom::mediaerror::MediaError;
 use crate::dom::mediafragmentparser::MediaFragmentParser;
 use crate::dom::medialist::MediaList;
 use crate::dom::mediastream::MediaStream;
+use crate::dom::mediasource::MediaSource;
 use crate::dom::node::virtualmethods::VirtualMethods;
 use crate::dom::node::{Node, NodeDamage, NodeTraits, UnbindContext};
 use crate::dom::performance::performanceresourcetiming::InitiatorType;
@@ -127,15 +128,17 @@ const SEEK_POSITION_THRESHOLD: f64 = 0.5;
 #[cfg_attr(crown, crown::unrooted_must_root_lint::must_root)]
 #[derive(JSTraceable, MallocSizeOf)]
 enum SrcObject {
+    MediaSource(Dom<MediaSource>),
     MediaStream(Dom<MediaStream>),
     Blob(Dom<Blob>),
 }
 
-impl From<MediaStreamOrBlob> for SrcObject {
-    fn from(src_object: MediaStreamOrBlob) -> SrcObject {
+impl From<MediaStreamOrMediaSourceOrBlob> for SrcObject {
+    fn from(src_object: MediaStreamOrMediaSourceOrBlob) -> SrcObject {
         match src_object {
-            MediaStreamOrBlob::Blob(blob) => SrcObject::Blob(Dom::from_ref(&*blob)),
-            MediaStreamOrBlob::MediaStream(stream) => {
+            MediaStreamOrMediaSourceOrBlob::MediaSource(source) => SrcObject::MediaSource(Dom::from_ref(&*source)),
+            MediaStreamOrMediaSourceOrBlob::Blob(blob) => SrcObject::Blob(Dom::from_ref(&*blob)),
+            MediaStreamOrMediaSourceOrBlob::MediaStream(stream) => {
                 SrcObject::MediaStream(Dom::from_ref(&*stream))
             },
         }
@@ -188,6 +191,8 @@ pub(crate) struct HTMLMediaElement {
     ready_state: Cell<ReadyState>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
     src_object: DomRefCell<Option<SrcObject>>,
+    mse: MutNullableDom<MediaSource>,
+    mse_pending: Cell<bool>,
     /// <https://html.spec.whatwg.org/multipage/#dom-media-currentsrc>
     #[no_trace]
     current_src: AtomicRefCell<String>,
@@ -411,6 +416,8 @@ impl HTMLMediaElement {
             network_state: Cell::new(NetworkState::Empty),
             ready_state: Cell::new(ReadyState::HaveNothing),
             src_object: Default::default(),
+            mse: Default::default(),
+            mse_pending: Cell::new(false),
             current_src: Default::default(),
             generation_id: Cell::new(0),
             fired_loadeddata_event: Cell::new(false),
@@ -477,6 +484,11 @@ impl HTMLMediaElement {
     }
 
     fn update_media_state(&self) {
+        if self.mse.get().is_some() {
+            self.mse_schedule();
+            self.update_keep_alive();
+            return;
+        }
         let is_playing = self
             .player
             .borrow()
@@ -1080,7 +1092,7 @@ impl HTMLMediaElement {
                 // > to fire an event named waiting at the element.
                 if was_potentially_playing &&
                     !self.ended_playback(LoopCondition::Included) &&
-                    !self.error.get().is_none() &&
+                    self.error.get().is_none() &&
                     !self.is_paused_for_user_interaction() &&
                     !self.is_paused_for_in_band_content()
                 {
@@ -1623,6 +1635,22 @@ impl HTMLMediaElement {
 
     /// <https://html.spec.whatwg.org/multipage/#concept-media-load-resource>
     fn resource_fetch_algorithm(&self, cx: &JSContext, resource: Resource) {
+        let source = match &resource {
+            Resource::Url(url) => self.global().media_source_urls.borrow().get(url.as_str()).map(|s|DomRoot::from_ref(&**s)),
+            Resource::Object => match self.src_object.borrow().as_ref() {
+                Some(SrcObject::MediaSource(s)) => Some(DomRoot::from_ref(&**s)),
+                _ => None,
+            },
+        };
+        if let Some(source) = source {
+            if !source.attach(self) {
+                self.resource_selection_algorithm_failure_steps(cx);
+                return;
+            }
+            self.mse.set(Some(&source));
+            self.network_state.set(NetworkState::Loading);
+            return;
+        }
         if let Err(e) = self.create_media_player(&resource) {
             error!("Create media player error {:?}", e);
             self.resource_selection_algorithm_failure_steps(cx);
@@ -1688,6 +1716,7 @@ impl HTMLMediaElement {
             Resource::Object => {
                 if let Some(ref src_object) = *self.src_object.borrow() {
                     match src_object {
+                        SrcObject::MediaSource(_) => unreachable!("handled before network fetch"),
                         SrcObject::Blob(blob) => {
                             let blob_url = URL::CreateObjectURL(&self.global(), blob);
                             *self.blob_url.borrow_mut() =
@@ -1775,7 +1804,7 @@ impl HTMLMediaElement {
             }));
     }
 
-    fn in_error_state(&self) -> bool {
+    pub(crate) fn in_error_state(&self) -> bool {
         self.error.get().is_some()
     }
 
@@ -2188,6 +2217,10 @@ impl HTMLMediaElement {
         }
 
         self.current_seek_position.set(time);
+        if let Some(source) = self.mse.get() {
+            for b in source.streams() { b.stream.borrow_mut().seek(); }
+            self.mse_schedule();
+        }
 
         // Step 12. Wait until the user agent has established whether or not the media data for the
         // new playback position is available, and, if it is, until it has decoded enough data to
@@ -2360,6 +2393,15 @@ impl HTMLMediaElement {
     }
 
     fn reset_media_player(&self, no_gc: &NoGC) {
+        if let Some(source) = self.mse.get() {
+            self.mse.set(None);
+            self.mse_pending.set(false);
+            source.detach();
+            self.video_renderer.lock().unwrap().reset();
+            if let Some(video)=self.downcast::<HTMLVideoElement>() {
+                video.set_natural_dimensions(no_gc,None,None);
+            }
+        }
         if self.player.borrow().is_none() {
             return;
         }
@@ -2781,9 +2823,109 @@ impl HTMLMediaElement {
         );
     }
 
+    pub(crate) fn mse_schedule(&self) {
+        if self.mse.get().is_none() || self.mse_pending.replace(true) {
+            return;
+        }
+        let this = Trusted::new(self);
+        let generation = self.generation_id.get();
+        self.global().run_steps_after_a_timeout("mse".into(), 15, move |cx, _| {
+            let e = this.root();
+            if e.generation_id.get() == generation {
+                e.mse_pending.set(false);
+                e.mse_tick(cx);
+            }
+        });
+    }
+
+    pub(crate) fn mse_updated(&self, cx: &mut JSContext) {
+        let Some(source) = self.mse.get() else { return };
+        let streams = source.streams();
+        if streams.is_empty() || !streams.iter().all(|b| b.initialized()) { return; }
+        if self.ready_state.get() == ReadyState::HaveNothing {
+            self.change_ready_state(cx, ReadyState::HaveMetadata);
+            let start = self.default_playback_start_position.replace(0.);
+            if start > 0. { self.seek(start, false); }
+        }
+        self.mse_schedule();
+    }
+
+    fn mse_tick(&self, cx: &mut JSContext) {
+        let Some(source) = self.mse.get() else { return };
+        if self.in_error_state() || self.ready_state.get() == ReadyState::HaveNothing { return; }
+        let position = self.current_playback_position.get();
+        let duration = self.Duration();
+        let streams = source.streams();
+        let ranges = source.buffered();
+        let range = ranges.iter().find(|&&(a, z)| a <= position + 0.05 && position < z);
+        let available = range.is_some() && streams.iter().all(|s| s.initialized());
+        let playing = available && !self.Paused();
+        let volume = if self.is_muted() { 0. } else { self.volume.get() };
+        let mut clock = None;
+        let mut video = false;
+        for buffer in streams {
+            let mut stream = buffer.stream.borrow_mut();
+            if stream.video() { video = true; }
+            let result = stream.poll(position, playing, volume, self.playback_rate.get(), source.ended());
+            if let Some(t) = stream.position() {
+                if source.ended() { clock = Some(clock.map_or(t, |v: f64| v.max(t))); }
+                else if clock.is_none() || stream.video() { clock = Some(t); }
+            }
+            drop(stream);
+            match result {
+                Ok(Some(frame)) => {
+                    self.video_renderer.lock().unwrap().render_mse(frame);
+                    self.playback_video_frame_updated(cx.no_gc());
+                },
+                Ok(None) => {},
+                Err(error) => {
+                    warn!("MSE decoder failed: {error}");
+                    self.mse_error(false);
+                    return;
+                },
+            }
+        }
+        let ready = available && (!video || self.get_current_frame().is_some());
+        if ready {
+            if self.seeking.get() { self.seek_end(cx); }
+            let enough = source.ended() || range.is_some_and(|r| r.1-position >= 0.5);
+            self.change_ready_state(cx, if enough { ReadyState::HaveEnoughData } else { ReadyState::HaveFutureData });
+            if playing && let Some(t) = clock && t > position {
+                let t = t.min(duration);
+                if source.ended() && t + 0.025 >= duration {
+                    self.playback_position_changed(cx, duration);
+                    self.playback_end(cx);
+                    return;
+                }
+                self.playback_position_changed(cx, t);
+            }
+        } else if self.ready_state.get() >= ReadyState::HaveFutureData {
+            self.change_ready_state(cx, ReadyState::HaveCurrentData);
+        }
+        if available && (!ready || !self.Paused()) { self.mse_schedule(); }
+    }
+
+    pub(crate) fn mse_error(&self, network: bool) {
+        let this=Trusted::new(self);
+        let generation=self.generation_id.get();
+        self.owner_global().task_manager().media_element_task_source().queue(task!(mse_failure: move |cx| {
+            let e=this.root();
+            if generation==e.generation_id.get() && e.mse.get().is_some() {
+                if let Some(source) = e.mse.get() {
+                    for buffer in source.streams() { buffer.stream.borrow_mut().seek(); }
+                }
+                e.media_data_processing_fatal_steps(cx, if network {MEDIA_ERR_NETWORK} else {MEDIA_ERR_DECODE});
+            }
+        }));
+    }
+
     fn playback_duration_changed(&self, duration: Option<Duration>) {
         let duration = duration.map_or(f64::INFINITY, |duration| duration.as_secs_f64());
 
+        self.mse_duration(duration);
+    }
+
+    pub(crate) fn mse_duration(&self, duration: f64) {
         if self.duration.get() == duration {
             return;
         }
@@ -2976,6 +3118,10 @@ impl HTMLMediaElement {
 
     fn seekable(&self) -> TimeRangesContainer {
         let mut seekable = TimeRangesContainer::default();
+        if let Some(source) = self.mse.get() {
+            let end = if self.Duration().is_finite() {self.Duration()} else {source.buffered().last().map_or(0.,|p|p.1)};
+            if end > 0. { let _=seekable.add(0.,end); }
+        }
         if let Some(ref player) = *self.player.borrow() {
             let ranges = player.lock().unwrap().seekable();
             for range in ranges {
@@ -3359,19 +3505,20 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
-    fn GetSrcObject(&self) -> Option<MediaStreamOrBlob> {
+    fn GetSrcObject(&self) -> Option<MediaStreamOrMediaSourceOrBlob> {
         (*self.src_object.borrow())
             .as_ref()
             .map(|src_object| match src_object {
-                SrcObject::Blob(blob) => MediaStreamOrBlob::Blob(DomRoot::from_ref(blob)),
+                SrcObject::MediaSource(source) => MediaStreamOrMediaSourceOrBlob::MediaSource(DomRoot::from_ref(source)),
+                SrcObject::Blob(blob) => MediaStreamOrMediaSourceOrBlob::Blob(DomRoot::from_ref(blob)),
                 SrcObject::MediaStream(stream) => {
-                    MediaStreamOrBlob::MediaStream(DomRoot::from_ref(stream))
+                    MediaStreamOrMediaSourceOrBlob::MediaStream(DomRoot::from_ref(stream))
                 },
             })
     }
 
     /// <https://html.spec.whatwg.org/multipage/#dom-media-srcobject>
-    fn SetSrcObject(&self, cx: &mut JSContext, value: Option<MediaStreamOrBlob>) {
+    fn SetSrcObject(&self, cx: &mut JSContext, value: Option<MediaStreamOrMediaSourceOrBlob>) {
         *self.src_object.borrow_mut() = value.map(|value| value.into());
         self.media_element_load_algorithm(cx);
     }
@@ -3595,6 +3742,9 @@ impl HTMLMediaElementMethods<crate::DomTypeHolder> for HTMLMediaElement {
     /// <https://html.spec.whatwg.org/multipage/#dom-media-buffered>
     fn Buffered(&self, cx: &mut JSContext) -> DomRoot<TimeRanges> {
         let mut buffered = TimeRangesContainer::default();
+        if let Some(source) = self.mse.get() {
+            for (start,end) in source.buffered() {let _=buffered.add(start,end);}
+        }
         if let Some(ref player) = *self.player.borrow() {
             let ranges = player.lock().unwrap().buffered();
             for range in ranges {

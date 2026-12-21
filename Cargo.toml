@@ -10,7 +10,7 @@ publish = false
 [dependencies]
 sha2 = "0.10"
 # Движок. Версия закреплена точно; обновлять только после повторной проверки API.
-# Выключены: devtools, multiprocess, webgpu, webxr, bluetooth, media-gstreamer (Этап 3).
+# Выключены: devtools, multiprocess, webgpu, webxr, bluetooth, media-gstreamer (MSE использует отдельный модуль wier-mse).
 servo = { version = "=0.9.0", default-features = false, features = [
     "aws-lc-rs",
     "baked-in-resources",
@@ -57,9 +57,10 @@ strip = true
 
 # Servo 0.9.0 с нашими исправлениями; что именно изменено и почему — в vendor/README.md.
 [patch.crates-io]
+servo-script-bindings = { path = "vendor/servo-script-bindings" }
 servo-script = { path = "vendor/servo-script" }
 servo-net = { path = "vendor/servo-net" }
 surfman = { path = "vendor/surfman" }
 
 [workspace]
-members = [".", "vendor/servo-net"]
+members = [".", "vendor/servo-net", "vendor/wier-mse"]

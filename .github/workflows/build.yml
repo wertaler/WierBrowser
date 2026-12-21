@@ -30,6 +30,22 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Prepare pinned Servo WebIDL bindings
+        shell: pwsh
+        run: |
+          $crate = "$env:RUNNER_TEMP/bindings.crate"
+          Invoke-WebRequest https://static.crates.io/crates/servo-script-bindings/servo-script-bindings-0.9.0.crate -OutFile $crate
+          if ((Get-FileHash $crate).Hash -ne '09ad82fec7474c9eb617084276fa3e85ea10bbe33cd50e76b7c57f11b37eb423') { throw "Unexpected bindings archive" }
+          $dir = 'vendor/servo-script-bindings'
+          New-Item -ItemType Directory -Force $dir | Out-Null
+          tar -xf $crate --strip-components 1 -C $dir
+          if ($LASTEXITCODE) { throw "Extracting bindings failed" }
+          Copy-Item vendor/mse-webidls/*.webidl "$dir/webidls/" -Force
+          $conf = "$dir/codegen/Bindings.conf"
+          $data = Get-Content $conf -Raw
+          if (!$data.Contains("'MediaStream': {")) { throw "Missing Servo bindings config" }
+          $data.Replace("'MediaStream': {", "'MediaSource': {'cx': ['AddSourceBuffer']}, 'SourceBuffer': {'cx': ['AppendBuffer', 'GetBuffered']}, 'MediaStream': {") | Set-Content $conf
+
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@master
         with:
@@ -55,6 +71,29 @@ jobs:
           $info
           if (-not ($v -match 'host: x86_64-pc-windows-msvc')) { throw "Нужен x86_64-pc-windows-msvc" }
 
+      - name: Prepare GStreamer 1.28.10 MSVC and private plugins
+        shell: pwsh
+        run: |
+          $installer = "$env:RUNNER_TEMP/gst.exe"
+          $sdk = "$env:RUNNER_TEMP/gstreamer"
+          Invoke-WebRequest https://gstreamer.freedesktop.org/data/pkg/windows/1.28.10/msvc/gstreamer-1.0-msvc-x86_64-1.28.10.exe -OutFile $installer
+          if ((Get-FileHash $installer).Hash -ne '7c43ad886d746267f818e84aeaddafca1f7d41099a35ef0762b7bef181d3df11') { throw "Unexpected GStreamer installer" }
+          $proc = Start-Process -FilePath $installer -ArgumentList '/VERYSILENT','/SUPPRESSMSGBOXES','/NORESTART','/CURRENTUSER','/TYPE=devel',"/DIR=`"$sdk`"" -Wait -PassThru -WindowStyle Hidden
+          if ($proc.ExitCode) { throw "GStreamer installation failed" }
+          "$sdk\bin" >> $env:GITHUB_PATH
+          "PKG_CONFIG=$sdk\bin\pkg-config.exe" >> $env:GITHUB_ENV
+          "PKG_CONFIG_PATH=$sdk\lib\pkgconfig" >> $env:GITHUB_ENV
+          "WIER_GST=$sdk" >> $env:GITHUB_ENV
+          $plugins = "$pwd\target\release\gst-plugins"
+          New-Item -ItemType Directory -Force $plugins | Out-Null
+          foreach ($name in 'coreelements app isomp4 matroska libav vpx opus videoconvertscale audioconvert audioresample volume autodetect wasapi wasapi2 directsound'.Split(' ')) {
+            Copy-Item -LiteralPath "$sdk\lib\gstreamer-1.0\gst$name.dll" -Destination $plugins
+          }
+          "GST_PLUGIN_SYSTEM_PATH_1_0=$plugins" >> $env:GITHUB_ENV
+          "GST_PLUGIN_PATH_1_0=" >> $env:GITHUB_ENV
+          "GST_REGISTRY_FORK=no" >> $env:GITHUB_ENV
+          "GST_REGISTRY=$env:RUNNER_TEMP\wier-registry.bin" >> $env:GITHUB_ENV
+
       - name: Validate dependencies
         shell: bash
         run: |
@@ -69,7 +108,7 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Continue'
-          cargo fmt --check -p wierbrowser 2>&1 | Tee-Object logs\02-fmt.txt
+          cargo fmt --check -p wierbrowser -p wier-mse 2>&1 | Tee-Object logs\02-fmt.txt
           if ($LASTEXITCODE -ne 0) { throw "cargo fmt --check: код $LASTEXITCODE" }
 
       - name: Unit tests (real DPAPI, storage, migration, cookies; no window)
@@ -121,11 +160,21 @@ jobs:
             if (-not (Test-Path -LiteralPath "target\release\$f")) { throw "$f не найден перед упаковкой" }
           }
           Copy-Item target\release\wierbrowser.exe "$root\WierBrowser.exe"
+          Copy-Item "$env:WIER_GST\bin\*.dll" -Exclude '*python*','*node.dll','libEGL.dll','libGLESv2.dll' -Destination $root
+          New-Item -ItemType Directory -Force "$root\gst-plugins" | Out-Null
+          foreach ($name in 'coreelements app isomp4 matroska libav vpx opus videoconvertscale audioconvert audioresample volume autodetect wasapi wasapi2 directsound'.Split(' ')) {
+            Copy-Item -LiteralPath "target\release\gst-plugins\gst$name.dll" -Destination "$root\gst-plugins"
+          }
+          Copy-Item "$env:WIER_GST\share\licenses" "$root\gst-licenses" -Recurse
+          if (Get-ChildItem $root -Recurse -File -Include '*.py','*.pyc','*python*.dll','node.exe') { throw "Unexpected runtime" }
           Copy-Item target\release\libEGL.dll, target\release\libGLESv2.dll "$root\"
           $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
           $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | Select-Object -Last 1
           if (-not $crt) { throw "Visual C++ runtime not found" }
           Copy-Item "$($crt.FullName)\*.dll" "$root\"
+          $env:WIER_TEST_PACKAGED_EXE = (Resolve-Path "$root\WierBrowser.exe").Path
+          cargo test --release --locked -p wierbrowser --test browser -- mse_decodes_and_removes_real_fragments --ignored --exact --nocapture 2>&1 | Tee-Object logs\08-mse-package.txt
+          if ($LASTEXITCODE) { throw "Packaged MSE test failed" }
           $a = (Get-FileHash "$root\WierBrowser.exe" -Algorithm SHA256).Hash.ToLower()
           @(
             (Get-Content logs\05-version-angle.txt -Raw).Trim(),

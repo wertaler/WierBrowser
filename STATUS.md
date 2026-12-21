@@ -24,7 +24,7 @@
 | Portable ZIP | да | собирается в CI только после Release и integration | — | нет: запуск WGL-exe на Windows 10/11 с GPU не проверен | в ZIP: exe (ресурсы Servo вшиты), VC++ runtime, BUILD-INFO.txt, SHA256SUMS |
 | WierUI, темы, Glass | нет | | | | следующий этап |
 | WierPrivacy, WierSecurity, WierBlock, приватный режим | нет | | | | |
-| Выгрузка вкладок, WierTabManager, GStreamer, расширения, установщик | нет | | | | |
+| Выгрузка вкладок, WierTabManager, расширения, установщик | нет | | | | |
 
 ## Разбор дампов падения (2026-12-20, пользовательская сборка из запуска CI #20, коммит 0682475)
 - Три дампа (процессы 1140, 15020, 15548; Windows 10.0.26300, Ryzen 12 потоков, NVIDIA 32.0.15.8278) совпадают:
@@ -80,3 +80,12 @@ PDB, отдельные exe и диагностика WGL на раннере б
 - Тест `intersection_observer_is_available_and_reports_visible_element` (tests/browser.rs): красный без настройки, зелёный с ней (Linux, xvfb, не ANGLE); весь набор 9/9 на Linux.
 - Что реально YouTube покажет после этого — НЕ проверено: на Windows и на самом YouTube не запускалось.
 - Открыто: ошибки разбора SVG `default namespace ... is already defined` (логотип/значки YouTube и Google), причина не изучена.
+
+## Проверка 2026-12-21: что изменил IntersectionObserver и что осталось (по логам пользователя, ANGLE, GTX 960)
+
+- IntersectionObserver включён: страница YouTube стала детальнее (меню, подвал, описание), но видео и миниатюры по-прежнему отсутствуют.
+- **Видео и MSE.** В форк добавлены WebIDL, DOM и модуль wier-mse. Локальные тесты модуля прошли на Windows x64. Сборку Servo и воспроизведение на самом YouTube ещё предстоит проверить. Подробности в [MSE.md](MSE.md).
+- **Логотип/значки (SVG)**: причина найдена — inline-`<svg>` с явным `xmlns` сериализуется в XML с двойным объявлением («the default namespace at 1:41 is already defined»). Исправлено в `vendor/servo-script/dom/svg/svgsvgelement.rs` (удаление `xmlns`-атрибутов перед сериализацией). Тест `inline_svg_with_explicit_xmlns_parses`: красный без исправления, зелёный с ним (Linux). Прежняя версия теста была ложно зелёной (не было RUST_LOG=warn) — исправлено.
+- **Сеть**: в логе пользователя `ProxyError(... dns error ... «Этот хост неизвестен»)` без имени хоста; теперь в журнал пишется хост. Причина (системный прокси/DNS, какие хосты) не установлена.
+- Остальное из лога: `SecurityError: The operation is insecure` (gstatic og), `No valid entry type provided to observe()`, на google.com/sorry — капча Google; не исследовались.
+- Не проверено: Windows/ANGLE на реальном ПК после этих правок.

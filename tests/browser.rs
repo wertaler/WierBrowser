@@ -97,8 +97,25 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Hit>>) {
         path: route.to_string(),
         cookie,
     });
+    let fixture: Option<&[u8]> = match route {
+        "/aac.mp4" => Some(include_bytes!("../vendor/wier-mse/fixtures/aac.mp4")),
+        "/opus.webm" => Some(include_bytes!("../vendor/wier-mse/fixtures/opus.webm")),
+        "/avc.mp4" => Some(include_bytes!("../vendor/wier-mse/fixtures/avc.mp4")),
+        "/vp9.webm" => Some(include_bytes!("../vendor/wier-mse/fixtures/vp9.webm")),
+        _ => None,
+    };
+    if let Some(bytes) = fixture {
+        let _ = write!(
+            stream,
+            "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            bytes.len()
+        );
+        let _ = stream.write_all(bytes);
+        return;
+    }
     let done = "<!DOCTYPE html><title>t</title><script>fetch('/done')</script>ok";
     let (kind, extra, body): (&str, &str, String) = match route {
+        "/mse" => ("text/html", "", include_str!("mse.html").into()),
         "/login" => (
             "text/html",
             "Set-Cookie: login=1; Max-Age=3600; HttpOnly; Path=/\r\nSet-Cookie: temp=1; Path=/\r\n",
@@ -135,6 +152,15 @@ if(typeof window.IntersectionObserver!=="function"){hit("/io-fail-missing")}else
   }catch(e){hit("/io-fail-exception-"+encodeURIComponent(String(e.message||e)))}
 }
 </script>"#
+                .into(),
+        ),
+
+        // Inline-SVG с явным xmlns (так пишут YouTube и Google): Servo сериализует его в XML и
+        // рисует как картинку; раньше `xmlns` дублировался и разбор падал.
+        "/svg" => (
+            "text/html",
+            "",
+            r##"<!DOCTYPE html><title>svg</title><body style="margin:0"><svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="64" height="64" viewBox="0 0 64 64"><defs><rect id="r" width="64" height="64" fill="#c00"/></defs><use xlink:href="#r"/></svg><script>setTimeout(function(){fetch("/svg-done")},5000)</script>"##
                 .into(),
         ),
 
@@ -217,10 +243,21 @@ struct Browser {
 impl Browser {
     /// Запускает сам браузер, минуя наблюдателя журнала, чтобы убийство процесса было настоящей аварией.
     fn start(data: &Path, url: &str) -> Browser {
-        let child = Command::new(env!("CARGO_BIN_EXE_wierbrowser"))
+        let mut command = Command::new(env!("CARGO_BIN_EXE_wierbrowser"));
+        if let Some(exe) = std::env::var_os("WIER_TEST_PACKAGED_EXE") {
+            command = Command::new(exe);
+            // The portable bundle must load its own copies of GStreamer and ANGLE.
+            if let Ok(root) = std::env::var("SystemRoot") {
+                command.env("PATH", format!(r"{root}\System32;{root}"));
+            }
+            command.env_remove("GST_PLUGIN_SYSTEM_PATH_1_0");
+            command.env("GST_REGISTRY", data.join("gst-registry.bin"));
+        }
+        let child = command
             .arg(url)
             .env("WIER_DATA_DIR", data)
             .env("WIER_CHILD", "1")
+            .env("RUST_LOG", "warn")
             .env("RUST_BACKTRACE", "1")
             .stdout(Stdio::from(
                 std::fs::File::create(data.join("browser-stdout.txt")).unwrap(),
@@ -487,4 +524,39 @@ fn intersection_observer_is_available_and_reports_visible_element() {
         "IntersectionObserver не сработал: {hits:?}\n{}",
         browser.report()
     );
+}
+
+/// Inline-SVG с явными `xmlns`/`xmlns:xlink` должен разбираться как картинка без ошибок
+/// (раньше: «the default namespace ... is already defined», значки и логотипы не рисовались).
+#[test]
+#[ignore = "нужен графический сеанс"]
+fn inline_svg_with_explicit_xmlns_parses() {
+    let (site, data) = (Site::start(), data_dir("svg"));
+    let mark = site.mark();
+    let mut browser = Browser::start(&data, &site.url("/svg"));
+    site.wait_for(&mut browser, mark, "/svg-done", 60);
+    std::thread::sleep(Duration::from_secs(1));
+    // Читаем журналы целиком: `report()` показывает только хвост, а ошибка разбора пишется один раз.
+    let all: String = [
+        "browser-stderr.txt",
+        "browser-stdout.txt",
+        "Logs/wierbrowser.log",
+    ]
+    .iter()
+    .map(|f| std::fs::read_to_string(data.join(f)).unwrap_or_default())
+    .collect::<Vec<_>>()
+    .join("\n");
+    assert!(
+        !all.contains("Error when parsing SVG"),
+        "ошибка разбора SVG:\n{}",
+        browser.report()
+    );
+}
+
+#[test]
+#[ignore]
+fn mse_decodes_and_removes_real_fragments() {
+    let site = Site::start();
+    let mut browser = Browser::start(&data_dir("mse"), &site.url("/mse"));
+    site.wait_for(&mut browser, 0, "/mse-ok", 90);
 }

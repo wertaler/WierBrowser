@@ -1133,6 +1133,18 @@ fn version_line() -> String {
 }
 
 fn main() -> Result<std::process::ExitCode, Box<dyn Error>> {
+    // Use only the private set of GStreamer plugins in the distributed build.
+    if let Some(dir) = std::env::current_exe()?.parent() {
+        let plugins = dir.join("gst-plugins");
+        if plugins.is_dir() {
+            // SAFETY: process entry point, before winit, Servo and worker threads.
+            unsafe {
+                std::env::set_var("GST_PLUGIN_SYSTEM_PATH_1_0", plugins);
+                std::env::set_var("GST_PLUGIN_PATH_1_0", "");
+                std::env::set_var("GST_REGISTRY_FORK", "no");
+            }
+        }
+    }
     let arg = std::env::args().nth(1);
     if arg.as_deref() == Some("--gl-probe") {
         return Ok(glprobe::run());

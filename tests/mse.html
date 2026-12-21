@@ -1,0 +1,80 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>MSE integration</title>
+<video muted></video>
+<script>
+const video = document.querySelector("video");
+const check = (ok, message) => { if (!ok) throw Error(message); };
+const once = (obj, type) => new Promise(resolve =>
+  obj.addEventListener(type, resolve, {once:true}));
+async function exercise(mime, url, direct) {
+  check(MediaSource.isTypeSupported(mime), "codec");
+  const ms = new MediaSource();
+  check(ms.readyState === "closed" && Number.isNaN(ms.duration), "initial");
+  const opened = once(ms, "sourceopen");
+  if (direct) video.srcObject = ms;
+  else video.src = URL.createObjectURL(ms);
+  await opened;
+  if (!direct) URL.revokeObjectURL(video.src);
+  const sb = ms.addSourceBuffer(mime);
+  check(ms.sourceBuffers[0] === sb, "list");
+  const audio = ms.addSourceBuffer(direct ? 'audio/webm; codecs="opus"' : 'audio/mp4; codecs="mp4a.40.2"');
+  const sound = await (await fetch(direct ? "/opus.webm" : "/aac.mp4")).arrayBuffer();
+  const appended = once(audio,"updateend");
+  audio.appendBuffer(sound);
+  await appended;
+  check(audio.buffered.length && audio.buffered.end(0)>1, "audio");
+  const events = [];
+  for (const event of ["updatestart","update","error","updateend"]) {
+    sb.addEventListener(event, () => events.push(event));
+  }
+  const data = new Uint8Array(await (await fetch(url)).arrayBuffer());
+  const updated = once(sb, "updateend");
+  sb.appendBuffer(data);
+  data.fill(0);
+  check(sb.updating, "updating");
+  let rejected = false;
+  try { ms.endOfStream(); } catch (e) { rejected = e.name === "InvalidStateError"; }
+  check(rejected, "concurrent-end");
+  await updated;
+  check(events.join() === "updatestart,update,updateend", "order");
+  check(sb.buffered.length && video.buffered.end(0) > 1, "range");
+  const ended = once(ms,"sourceended");
+  ms.endOfStream();
+  await ended;
+  await video.play();
+  for (let i=0; i<100 && video.currentTime<0.25; ++i)
+    await new Promise(r => setTimeout(r, 50));
+  check(video.videoWidth===64 && video.videoHeight===48 && video.currentTime>=0.25, "frame");
+  video.pause();
+  const removed = once(sb,"updateend");
+  sb.remove(0,Infinity);
+  await removed;
+  check(ms.readyState==="open" && !sb.buffered.length,"remove");
+  ms.removeSourceBuffer(sb);
+  ms.removeSourceBuffer(audio);
+  check(!ms.sourceBuffers.length && !ms.activeSourceBuffers.length, "empty-lists");
+  const closed = once(ms,"sourceclose");
+  if (direct) video.srcObject = null;
+  video.removeAttribute("src");
+  video.load();
+  await closed;
+}
+(async () => {
+  check(!MediaSource.isTypeSupported('video/webm; codecs="unknown"'),"unsupported");
+  await exercise('video/mp4; codecs="avc1.42E01E"', "/avc.mp4", false);
+  await exercise('video/webm; codecs="vp9"', "/vp9.webm", true);
+  const bad = new MediaSource();
+  const open = once(bad, "sourceopen");
+  video.srcObject = bad;
+  await open;
+  const sb = bad.addSourceBuffer('video/webm; codecs="vp9"');
+  const events = [];
+  for (const event of ["updatestart","error","updateend"]) sb.addEventListener(event, () => events.push(event));
+  const failed = once(sb,"updateend");
+  sb.appendBuffer(new Uint8Array(16));
+  await failed;
+  check(events.join()==="updatestart,error,updateend" && bad.readyState==="ended", "decode-error");
+  await fetch("/mse-ok");
+})().catch(e => fetch("/mse-fail-"+encodeURIComponent(String(e))));
+</script>

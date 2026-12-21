@@ -103,6 +103,7 @@ impl SVGSVGElement {
         }
 
         self.process_use_elements(cx, &cloned_node);
+        Self::strip_namespace_declaration_attributes(cx, &cloned_node);
 
         let Ok(xml_source) = cloned_node.xml_serialize(TraversalScope::IncludeNode) else {
             *self.cached_serialized_data_url.borrow_mut() = Some(Err(()));
@@ -116,6 +117,32 @@ impl SVGSVGElement {
             Ok(url) => *self.cached_serialized_data_url.borrow_mut() = Some(Ok(url)),
             Err(error) => error!("Unable to parse serialized SVG data url: {error}"),
         };
+    }
+
+    /// HTML-парсер оставляет у `<svg>` атрибуты `xmlns` и `xmlns:*` как обычные атрибуты, а
+    /// XML-сериализатор сам пишет объявления пространств имён для элемента. Без удаления
+    /// получается `<svg xmlns="..." xmlns="...">`, что не является корректным XML: разбор SVG
+    /// как картинки падает («the default namespace ... is already defined»), и inline-SVG
+    /// (логотипы, значки YouTube и Google) не рисуется. Нужные пространства имён (в том числе
+    /// xlink для `xlink:href`) сериализатор добавит сам по пространствам имён элементов и атрибутов.
+    fn strip_namespace_declaration_attributes(cx: &mut JSContext, root_node: &Node) {
+        for node in root_node.traverse_preorder(ShadowIncluding::No) {
+            let Some(element) = node.downcast::<Element>() else {
+                continue;
+            };
+            let declarations: Vec<(html5ever::Namespace, LocalName)> = element
+                .attrs()
+                .borrow()
+                .iter()
+                .filter(|attr| {
+                    attr.namespace() == &ns!(xmlns) || attr.local_name() == &local_name!("xmlns")
+                })
+                .map(|attr| (attr.namespace().clone(), attr.local_name().clone()))
+                .collect();
+            for (namespace, local_name) in declarations {
+                element.remove_attribute(cx, &namespace, &local_name);
+            }
+        }
     }
 
     fn process_use_elements(&self, cx: &mut JSContext, root_node: &Node) {

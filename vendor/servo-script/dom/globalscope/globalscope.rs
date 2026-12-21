@@ -182,6 +182,8 @@ pub(crate) struct GlobalScope {
     #[no_trace]
     constellation_interest_counts: RefCell<FxHashMap<ConstellationInterest, usize>>,
 
+    pub(crate) media_source_urls: DomRefCell<HashMapTracedValues<String, Dom<crate::dom::mediasource::MediaSource>, FxBuildHasher>>,
+
     /// The blobs managed by this global, if any.
     blob_state: DomRefCell<HashMapTracedValues<BlobId, BlobInfo, FxBuildHasher>>,
 
@@ -429,6 +431,7 @@ impl GlobalScope {
             message_port_state: DomRefCell::new(MessagePortState::UnManaged),
             broadcast_channel_state: DomRefCell::new(BroadcastChannelState::UnManaged),
             constellation_interest_counts: Default::default(),
+            media_source_urls: Default::default(),
             blob_state: Default::default(),
             eventtarget: EventTarget::new_inherited(),
             registration_map: DomRefCell::new(HashMapTracedValues::new_fx()),

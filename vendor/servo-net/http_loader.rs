@@ -737,7 +737,10 @@ async fn obtain_response(
             )))
         })
         .map_err(move |error| {
-            warn!("network error: {error:?}");
+            warn!(
+                "network error (host {}): {error:?}",
+                url.host_str().unwrap_or("?")
+            );
             NetworkError::from_hyper_error(
                 &error,
                 override_manager.remove_certificate_failing_verification(host.as_str()),
