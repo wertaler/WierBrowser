@@ -200,7 +200,9 @@ impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
         ))
     }
     fn IsTypeSupported(_: &Window, mime: DOMString) -> bool {
-        wier_mse::supported(&mime.str())
+        let supported = wier_mse::supported(&mime.str());
+        mse_log(format!("isTypeSupported({}) = {supported}", mime.str()));
+        supported
     }
     fn SourceBuffers(&self) -> DomRoot<SourceBufferList> {
         DomRoot::from_ref(&self.buffers)
@@ -235,12 +237,17 @@ impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
             return Err(Error::Type(c"Empty media type".to_owned()));
         }
         if !wier_mse::supported(&mime.str()) {
+            mse_log(format!("addSourceBuffer({}): тип не поддерживается", mime.str()));
             return Err(Error::NotSupported(None));
         }
         if !self.open() {
             return Err(Error::InvalidState(None));
         }
-        let stream = wier_mse::Stream::new(&mime.str()).map_err(|_| Error::NotSupported(None))?;
+        let stream = wier_mse::Stream::new(&mime.str()).map_err(|e| {
+            mse_log(format!("addSourceBuffer({}): не создан конвейер: {e:?}", mime.str()));
+            Error::NotSupported(None)
+        })?;
+        mse_log(format!("addSourceBuffer({}): создан", mime.str()));
         if self.streams().iter().any(|b| b.video() == stream.video()) {
             return Err(Error::QuotaExceeded {
                 quota: None,
@@ -268,4 +275,15 @@ impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
     event_handler!(sourceopen, GetOnsourceopen, SetOnsourceopen);
     event_handler!(sourceended, GetOnsourceended, SetOnsourceended);
     event_handler!(sourceclose, GetOnsourceclose, SetOnsourceclose);
+}
+
+/// Диагностика MSE в журнал браузера (stderr): какие типы запрашивает сайт и что отвечает
+/// реализация. Число строк за запуск ограничено, длина строки тоже.
+fn mse_log(message: String) {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static LOGGED: AtomicUsize = AtomicUsize::new(0);
+    if LOGGED.fetch_add(1, Ordering::Relaxed) < 300 {
+        let short: String = message.chars().take(300).collect();
+        eprintln!("[mse] {short}");
+    }
 }

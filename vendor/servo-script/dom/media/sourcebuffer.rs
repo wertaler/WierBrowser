@@ -125,6 +125,7 @@ impl SourceBuffer {
                     queue_event(b.upcast(),"updateend");
                     b.source.updated(cx,&b);
                 } else {
+                    if let Err(e)=&result { eprintln!("[mse] ошибка обработки фрагмента: {}", e.chars().take(300).collect::<String>()); }
                     queue_event(b.upcast(),"error");
                     queue_event(b.upcast(),"updateend");
                     b.source.finish(Some(EndOfStreamError::Decode));

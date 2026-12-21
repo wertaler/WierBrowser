@@ -465,8 +465,21 @@ impl OneshotTimers {
 
         let base_time = self.base_time();
 
+        // Очередь могла быть очищена (`clear()` при выгрузке документа) уже после того, как
+        // сигнал таймера поставлен в очередь задач. Раньше здесь был `unwrap()` на пустой очереди
+        // (паника потока Script на YouTube Shorts).
+        let Some(next_due) = self
+            .timers
+            .borrow()
+            .back()
+            .map(|timer| timer.data.scheduled_for)
+        else {
+            debug!("timer event fired after the timer queue was cleared; ignoring");
+            return;
+        };
+
         // Since the event id was the expected one, at least one timer should be due.
-        if base_time < self.timers.borrow().back().unwrap().data.scheduled_for {
+        if base_time < next_due {
             warn!("Unexpected timing!");
             return;
         }
@@ -696,6 +709,8 @@ impl OneshotTimers {
 
     pub(crate) fn clear(&self) {
         self.timers.borrow_mut().clear();
+        // Уже запланированный сигнал таймера больше не ожидается.
+        self.invalidate_expected_event_id();
         self.js_timers.clear();
     }
 }
