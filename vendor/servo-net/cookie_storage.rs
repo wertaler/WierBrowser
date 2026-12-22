@@ -434,7 +434,52 @@ impl CookieStorage {
         };
 
         // Serialize the cookie-list into a cookie-string by processing each cookie in the cookie-list in order
-        let result = cookie_list.fold(String::new(), reducer);
+        // WierBrowser: на YouTube заголовок Cookie вырастал до ~179 КБ, и сервер закрывал HTTP/2-
+        // соединение (`hpack_value_too_long`). Серверы принимают заголовок порядка 8-16 КБ, поэтому
+        // длину ограничиваем, а причину раздувания пишем в журнал (только имена и размеры).
+        const MAX_COOKIE_HEADER: usize = 8000;
+        let cookies: Vec<Cookie<'static>> = cookie_list.collect();
+        let total: usize = cookies
+            .iter()
+            .map(|c| c.name().len() + c.value().len() + 3)
+            .sum();
+        if total > MAX_COOKIE_HEADER {
+            let mut sizes: Vec<(String, usize)> = cookies
+                .iter()
+                .map(|c| (c.name().to_owned(), c.value().len()))
+                .collect();
+            sizes.sort_by_key(|s| std::cmp::Reverse(s.1));
+            let top: Vec<String> = sizes
+                .iter()
+                .take(5)
+                .map(|(n, l)| format!("{n}={l}"))
+                .collect();
+            let mut names: Vec<&str> = cookies.iter().map(|c| c.name()).collect();
+            names.sort_unstable();
+            names.dedup();
+            warn!(
+                "cookie header for {} is {total} bytes ({} cookies, {} distinct names, largest: {}); trimming to {MAX_COOKIE_HEADER}",
+                url.host_str().unwrap_or(""),
+                cookies.len(),
+                names.len(),
+                top.join(", ")
+            );
+        }
+        let mut seen_names = std::collections::HashSet::new();
+        let mut used = 0usize;
+        let mut result = String::new();
+        for cookie in cookies {
+            // одно значение на имя (список уже отсортирован: сначала самые специфичные пути)
+            if !seen_names.insert(cookie.name().to_owned()) {
+                continue;
+            }
+            let add = cookie.name().len() + cookie.value().len() + 3;
+            if used + add > MAX_COOKIE_HEADER {
+                continue;
+            }
+            used += add;
+            result = reducer(result, cookie);
+        }
 
         info!(" === COOKIES SENT: {}", result);
         match result.len() {
@@ -750,6 +795,19 @@ mod persistence_tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn cookie_header_is_capped_so_servers_do_not_reject_it() {
+        let mut jar = CookieStorage::new(150);
+        for i in 0..100 {
+            let header = format!("c{i}={}; Path=/", "x".repeat(300));
+            let cookie = ServoCookie::from_cookie_string(&header, &url(), CookieSource::HTTP).unwrap();
+            jar.push(cookie, &url(), CookieSource::HTTP);
+        }
+        let header = jar.cookies_for_url(&url(), CookieSource::HTTP).unwrap();
+        assert!(header.len() <= 8000, "длина заголовка {}", header.len());
+        assert!(header.contains("c0="));
     }
 
     #[test]
