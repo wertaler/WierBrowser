@@ -657,6 +657,22 @@ async fn obtain_response(
         Err(error) => return Err(NetworkError::HttpError(error.to_string())),
     };
     *request.headers_mut() = headers.clone();
+    // Для журнала: самый длинный заголовок (при HTTP/2 `hpack_value_too_long` сервер закрывает
+    // соединение, если значение заголовка слишком велико).
+    let log_headers: String = {
+        let mut sizes: Vec<(String, usize)> = headers
+            .iter()
+            .map(|(k, v)| (k.as_str().to_owned(), v.len()))
+            .collect();
+        sizes.sort_by_key(|s| std::cmp::Reverse(s.1));
+        sizes
+            .iter()
+            .take(3)
+            .map(|(k, n)| format!("{k}={n}"))
+            .collect::<Vec<_>>()
+            .join(",")
+    };
+    let log_url = request.uri().to_string();
 
     let connect_end = CrossProcessInstant::now();
     fetch_params
@@ -738,8 +754,9 @@ async fn obtain_response(
         })
         .map_err(move |error| {
             warn!(
-                "network error (host {}): {error:?}",
-                url.host_str().unwrap_or("?")
+                "network error (host {}, path {}, largest headers {log_headers}): {error:?}",
+                url.host_str().unwrap_or("?"),
+                log_url.split('?').next().unwrap_or("").chars().take(120).collect::<String>()
             );
             NetworkError::from_hyper_error(
                 &error,

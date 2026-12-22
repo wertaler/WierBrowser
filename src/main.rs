@@ -275,6 +275,8 @@ impl Browser {
                 // Скрипты YouTube (и многих сайтов) проверяют window.IntersectionObserver и без него
                 // падают; в Servo 0.9 реализация есть, но выключена по умолчанию.
                 dom_intersection_observer_enabled: true,
+                // Сайты (lichess, YouTube) проверяют window.indexedDB; в Servo 0.9 он выключен по умолчанию.
+                dom_indexeddb_enabled: true,
                 ..Preferences::default()
             })
             .event_loop_waker(Box::new(waker))

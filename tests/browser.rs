@@ -137,6 +137,34 @@ fn serve(mut stream: std::net::TcpStream, log: &Mutex<Vec<Hit>>) {
              <link id=l rel=stylesheet href=/a.css><p>hello"
                 .into(),
         ),
+        // IndexedDB: сайты (lichess, YouTube) проверяют `indexedDB`; без него пишут «no indexedDB».
+        "/idb" => (
+            "text/html",
+            "",
+            r##"<!DOCTYPE html><title>idb</title><script>
+function hit(p){fetch(p)}
+if(!window.indexedDB){hit("/idb-fail-missing")}else{
+  try{
+    var rq=indexedDB.open("wier-test",1);
+    rq.onupgradeneeded=function(){rq.result.createObjectStore("s")};
+    rq.onerror=function(){hit("/idb-fail-open-error")};
+    rq.onsuccess=function(){
+      var db=rq.result,tx=db.transaction("s","readwrite");
+      tx.objectStore("s").put("значение","k");
+      tx.oncomplete=function(){
+        var g=db.transaction("s").objectStore("s").get("k");
+        g.onsuccess=function(){hit(g.result==="значение"?"/idb-ok":"/idb-fail-value")};
+        g.onerror=function(){hit("/idb-fail-get")};
+      };
+      tx.onerror=function(){hit("/idb-fail-tx")};
+    };
+    setTimeout(function(){hit("/idb-fail-timeout")},8000);
+  }catch(e){hit("/idb-fail-exception-"+encodeURIComponent(String(e.message||e)))}
+}
+</script>"##
+                .into(),
+        ),
+
         // IntersectionObserver: без него скрипты YouTube бросают исключение и список результатов
         // поиска не рисуется (см. STATUS.md). Страница сообщает, есть ли API и приходят ли записи.
         "/io" => (
@@ -559,4 +587,21 @@ fn mse_decodes_and_removes_real_fragments() {
     let site = Site::start();
     let mut browser = Browser::start(&data_dir("mse"), &site.url("/mse"));
     site.wait_for(&mut browser, 0, "/mse-ok", 90);
+}
+
+/// IndexedDB должен быть доступен и сохранять данные (сайты пишут «no indexedDB» без него).
+#[test]
+#[ignore = "нужен графический сеанс"]
+fn indexeddb_stores_and_reads_a_value() {
+    let (site, data) = (Site::start(), data_dir("idb"));
+    let mark = site.mark();
+    let mut browser = Browser::start(&data, &site.url("/idb"));
+    std::thread::sleep(Duration::from_secs(12));
+    let hits = site.hits_since(mark);
+    assert!(
+        hits.iter().any(|p| p == "/idb-ok"),
+        "IndexedDB не работает: {hits:?}\n{}",
+        browser.report()
+    );
+    drop(browser);
 }
