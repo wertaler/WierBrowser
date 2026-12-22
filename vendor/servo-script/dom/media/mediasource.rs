@@ -201,7 +201,7 @@ impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
     }
     fn IsTypeSupported(_: &Window, mime: DOMString) -> bool {
         let supported = wier_mse::supported(&mime.str());
-        mse_log(format!("isTypeSupported({}) = {supported}", mime.str()));
+        mse_log(format!("isTypeSupported({:?}) = {supported}", mime.str()));
         supported
     }
     fn SourceBuffers(&self) -> DomRoot<SourceBufferList> {
@@ -237,17 +237,17 @@ impl MediaSourceMethods<crate::DomTypeHolder> for MediaSource {
             return Err(Error::Type(c"Empty media type".to_owned()));
         }
         if !wier_mse::supported(&mime.str()) {
-            mse_log(format!("addSourceBuffer({}): тип не поддерживается", mime.str()));
+            mse_log(format!("addSourceBuffer({:?}): тип не поддерживается", mime.str()));
             return Err(Error::NotSupported(None));
         }
         if !self.open() {
             return Err(Error::InvalidState(None));
         }
         let stream = wier_mse::Stream::new(&mime.str()).map_err(|e| {
-            mse_log(format!("addSourceBuffer({}): не создан конвейер: {e:?}", mime.str()));
+            mse_log(format!("addSourceBuffer({:?}): не создан конвейер: {e:?}", mime.str()));
             Error::NotSupported(None)
         })?;
-        mse_log(format!("addSourceBuffer({}): создан", mime.str()));
+        mse_log(format!("addSourceBuffer({:?}): создан", mime.str()));
         if self.streams().iter().any(|b| b.video() == stream.video()) {
             return Err(Error::QuotaExceeded {
                 quota: None,
