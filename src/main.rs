@@ -2,6 +2,7 @@
 //! WierBrowser: оболочка на winit + egui, веб-движок Servo.
 
 mod address;
+mod diag;
 mod dock;
 mod glprobe;
 mod history;
@@ -746,6 +747,11 @@ impl Browser {
         );
         let count = self.tabs.len();
         match code {
+            KeyCode::F12 if ctrl && shift => {
+                if let Some(w) = self.webview() {
+                    w.evaluate_javascript(diag::PAGE_DUMP_SCRIPT, diag::save);
+                }
+            }
             KeyCode::F5 => self.reload(),
             KeyCode::KeyR if ctrl && !alt => self.reload(),
             KeyCode::ArrowLeft if alt => self.back(),

@@ -27,6 +27,9 @@ use servo_url::ServoUrl;
 
 use crate::cookie::ServoCookie;
 
+/// Maximum length of cookie name plus value (RFC 6265bis, section 5.5).
+const MAX_COOKIE_NAME_VALUE: usize = 4096;
+
 #[derive(Clone, Debug, Deserialize, Serialize, MallocSizeOf)]
 pub struct CookieStorage {
     version: u32,
@@ -283,6 +286,18 @@ impl CookieStorage {
 
     // http://tools.ietf.org/html/rfc6265#section-5.3
     fn push_inner(&mut self, mut cookie: ServoCookie, url: &ServoUrl, source: CookieSource) {
+        // RFC 6265bis 5.5: a cookie whose name plus value exceeds 4096 bytes is ignored. Without this
+        // youtube.com stored an `ST-*` cookie of ~384 KB, and every later request carried it.
+        if cookie.cookie.name().len() + cookie.cookie.value().len() > MAX_COOKIE_NAME_VALUE {
+            warn!(
+                "ignoring oversized cookie {} ({} bytes) from {}",
+                cookie.cookie.name(),
+                cookie.cookie.value().len(),
+                url.host_str().unwrap_or("")
+            );
+            return;
+        }
+
         // https://www.ietf.org/id/draft-ietf-httpbis-cookie-alone-01.txt Step 1
         if cookie.cookie.secure().unwrap_or(false) && !url.is_secure_scheme() {
             return;
@@ -795,6 +810,17 @@ mod persistence_tests {
             .collect();
         v.sort();
         v
+    }
+
+    #[test]
+    fn oversized_cookie_is_ignored() {
+        let mut jar = CookieStorage::new(150);
+        let big = format!("ST-big={}; Path=/", "x".repeat(5000));
+        let cookie = ServoCookie::from_cookie_string(&big, &url(), CookieSource::HTTP).unwrap();
+        jar.push(cookie, &url(), CookieSource::HTTP);
+        let small = ServoCookie::from_cookie_string("ok=1; Path=/", &url(), CookieSource::HTTP).unwrap();
+        jar.push(small, &url(), CookieSource::HTTP);
+        assert_eq!(jar.cookies_for_url(&url(), CookieSource::HTTP).as_deref(), Some("ok=1"));
     }
 
     #[test]

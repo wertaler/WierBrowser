@@ -69,6 +69,25 @@ pub(crate) fn throw_dom_exception(cx: &mut JSContext, global: &GlobalScope, resu
         });
     }
 
+    // WierBrowser: YouTube падает с «SecurityError: The operation is insecure», а из сообщения не
+    // видно, какой API его бросил. Пишем в журнал JS-стек (функции и строки, без значений).
+    if let Error::Security(message) = &result {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static LOGGED: AtomicUsize = AtomicUsize::new(0);
+        if LOGGED.fetch_add(1, Ordering::Relaxed) < 40 {
+            let stack = unsafe {
+                capture_stack!(&in(cx) let stack);
+                stack.and_then(|mut stack| {
+                    stack.as_string(None, js::jsapi::StackFormat::Default)
+                })
+            };
+            let stack = stack.unwrap_or_default();
+            let short: String = stack.lines().take(6).collect::<Vec<_>>().join(" | ");
+            let short: String = short.chars().take(700).collect();
+            eprintln!("[security] SecurityError ({message:?}) из: {short}");
+        }
+    }
+
     match create_dom_exception(cx, global, result) {
         Ok(exception) => {
             assert!(!JS_IsExceptionPending(cx));
